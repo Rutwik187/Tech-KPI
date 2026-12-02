@@ -70,4 +70,4 @@ export interface Attachment { id: string; name: string; size: number; mimeType: 
 export interface RequestWork { key: string; type: WorkItem['type']; status: WorkItem['status']; assigneeId: string; assigneeName: string; dueDate: string | null; doneAt: string | null; }
 export interface DashboardData { currentUser: Member; members: Member[]; projects: Project[]; phases: Phase[]; items: WorkItem[]; requests: TicketRequest[]; dueDateRequests: DueDateRequest[]; activities: Activity[]; leaves: Leave[]; leaveRequests: LeaveRequest[]; holidays: Holiday[]; settings: Settings; mode: 'live' | 'demo'; departments: Department[]; techRequests: TechRequest[];
   /** True when nobody active has the project manager role. New requests then go straight to the tech lead. */
-  noProjectManager?: boolean; snapshots?: Array<{userId: string; weekStart: string; value: Record<string, unknown>}>; }
+  noProjectManager?: boolean; }

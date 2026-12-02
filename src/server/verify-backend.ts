@@ -728,11 +728,6 @@ async function main() {
     const timeline = await db.select().from(schema.activities).where(eq(schema.activities.entityId, task.id));
     assert(timeline.some((event) => event.action === "task.estimate_revised" && event.reason));
     assert(timeline.some((event) => event.action === "task.completed" && event.payload.creditedHours === 3)); checks += 2;
-    await call("/api/cron/weekly-snapshot", "", undefined, 401);
-    if (process.env.CRON_SECRET) {
-      const cron = await fetch(`${baseURL}/api/cron/weekly-snapshot`, { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } });
-      assert.equal(cron.status, 200); checks++;
-    }
     console.log(`PASS: ${checks} backend checks (projects, primary developers, project timelines and extensions, more hours on tickets with approval, phases, membership, Ad hoc defaults, linked bugs, Microsoft identity provisioning, disabled passwords, private reads, role guards, workflow, reasons, atomic audit, leave, settings, account disable, sign-in by invited work email, ticket requests and approvals, requests from other teams, project manager review, request comments and files, tech lead and admin roles, removing people, request plans, email notifications, teams, and company sign-in). Local session fixtures used; real Microsoft OAuth is not exercised.`);
   } finally {
     await db.transaction(async (tx) => {
@@ -751,8 +746,6 @@ async function main() {
       await tx.delete(schema.workItems).where(like(schema.workItems.title, `${trace}%`));
       const testProjects = await tx.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.name, trace));
       if (testProjects.length) await tx.delete(schema.projectPhases).where(inArray(schema.projectPhases.projectId, testProjects.map(project => project.id)));
-      // The weekly lock can score a temporary developer when that week was not locked yet.
-      if (memberIds.size) await tx.delete(schema.snapshots).where(inArray(schema.snapshots.userId, [...memberIds]));
       if (memberIds.size) await tx.delete(schema.user).where(inArray(schema.user.id, [...memberIds]));
       await tx.delete(schema.projects).where(eq(schema.projects.name, trace));
     });

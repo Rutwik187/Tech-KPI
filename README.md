@@ -154,7 +154,7 @@ The database calls a team outside tech a `department` (table `tech_kpi_departmen
 - **Hours at work** = weekly hours (default 33 for developers, 10 for the tech lead’s own tickets) minus leave, holidays, and days before a person joined. During the current week, only days up to and including today count, so scores are fair mid-week. Time off lowers hours at work, never the score.
 - **Bug points**: each bug has a fix-by time, counted in working hours (default Monday–Friday, 10:00–19:00, Asia/Kolkata). Critical bugs get 4 working hours; normal bugs get 18. Fixed on time earns 100, within twice the target earns 50, later earns 0. Bug points are the average for bugs scored that week. A week with no scored bugs keeps the full 100. Bugs add no ticket hours.
 - **Admin score** = 70% team efficiency + 30% their own ticket hours. The team average excludes developers with no hours at work.
-- The weekly cron locks the previous week’s results. Locked scores keep their original hours, weights, and membership. A bug already counted in a locked week cannot count again after reopening or reassignment.
+- Scores are never locked. Every week, past or current, is worked out from the tickets as they are now. A ticket approved late still counts on its own date. A bug has one score at a time, so it counts in one week only.
 
 ## Database and services
 
@@ -211,7 +211,7 @@ npm run test:e2e
 
 The integration scripts use temporary, Node-only database/session fixtures. They never add a public test login endpoint and remove their temporary records, sessions, and storage objects. These fixtures verify application permissions and workflows; they do not prove a real Microsoft sign-in. Playwright uses installed Google Chrome; browser assertions run against `http://localhost:3100` by default. Complete a real Microsoft login after configuring the app registration to verify the provider callback.
 
-The weekly snapshot endpoint requires `Authorization: Bearer <CRON_SECRET>`. `vercel.json` schedules it on Sunday at 18:40 UTC, which is Monday 00:10 in India. The schedule takes effect when the frontend is deployed to Vercel. This project has been verified locally; Neon hosts the backend services.
+This project has been verified locally; Neon hosts the backend services.
 
 For a hosted frontend, set the same server environment variables and set `BETTER_AUTH_URL` to its public origin. Do not expose the database, storage, or function secrets through `NEXT_PUBLIC_` variables.
 

@@ -8,7 +8,7 @@ import { Activity as ActivityIcon, Bug, CalendarClock, CalendarPlus, Check, Chev
 import type { DashboardData, Holiday, Leave, Member, Phase, Project, WorkItem } from '@/lib/types';
 import { leadsWork, manageableRoles, ROLE_HELP, ROLE_NAMES } from '@/lib/permissions';
 import { ADHOC_PROJECT_ID } from '@/lib/project-defaults';
-import { addWorkingHours, getWeekStart, getWorkCalendar, isWorkingDay } from '@/lib/kpi';
+import { addWorkingHours, getWorkCalendar, isWorkingDay } from '@/lib/kpi';
 import { Avatar, FormCheckbox, FormDate, FormDays, FormField, FormSelect, Modal } from '@/components/ui';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -454,8 +454,6 @@ export function TeamTicketForm({ data, mutate, onClose, busy }: { data: Dashboar
   const phases = projectPhases(data, projectId);
   const count = assigneeIds.length;
   const developers = `${count} developer${count === 1 ? '' : 's'}`;
-  // A locked weekly report keeps its scores, so an event added to that week changes nothing.
-  const locked = done && !!doneOn && !!data.snapshots?.some(row => row.weekStart === getWeekStart(doneOn, data.settings.timezone));
   function chooseProject(id: string) {
     const eligible = new Set(projectMembers(data, id).map(m => m.id));
     setProjectId(id);
@@ -490,7 +488,6 @@ export function TeamTicketForm({ data, mutate, onClose, busy }: { data: Dashboar
             : <FormField>Date<FormDate key="dueDate" name="dueDate" required defaultValue={day} /></FormField>}
           {!done && <FormField>Priority<FormChoice name="priority" defaultValue="medium" options={[{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }, { value: 'urgent', label: 'Urgent' }]} /></FormField>}
         </FieldGroup>
-        {locked && <Alert className="form-tip extend-warning"><CircleHelp size={17} /><AlertDescription><p>The report for that week is locked. The tickets are saved, but scores for that week stay as they are.</p></AlertDescription></Alert>}
         <FormField>Description <span className="optional">optional</span><Textarea name="description" placeholder={done ? 'What was it about? Add links to notes or slides.' : 'What does done look like?'} rows={2} /></FormField>
       </FieldGroup>
       <FormFooter busy={busy} disabled={!count || (done && !doneOn)} onClose={onClose} label={`Add for ${developers}`} />

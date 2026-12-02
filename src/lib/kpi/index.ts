@@ -39,9 +39,6 @@ export interface MemberKpi {
   deliveryScore: number;
   bugScore: number;
   bugsScored: number;
-  /** Persisted with a locked week so a reopened bug cannot score again in another week. */
-  scoredBugIds: string[];
-  isLocked: boolean;
   efficiency: number | null;
   band: EfficiencyBand;
   /** Current outstanding workload, not a reconstruction of historic statuses. */
@@ -158,50 +155,7 @@ function inRange(timestamp: Date, range: { start: Date; end: Date }): boolean {
   return timestamp >= range.start && timestamp <= range.end;
 }
 
-function validBand(value: unknown): value is EfficiencyBand {
-  return value === 'on_target' || value === 'below_target' || value === 'needs_attention' || value === 'on_leave';
-}
-
-function isMember(value: unknown): value is Member | (Omit<Member, 'role'> & { role: 'user' }) {
-  if (!value || typeof value !== 'object') return false;
-  const member = value as Record<string, unknown>;
-  return typeof member.id === 'string' && typeof member.name === 'string' && typeof member.email === 'string'
-    && (member.role === 'admin' || member.role === 'tech_lead' || member.role === 'developer' || member.role === 'user') && typeof member.capacity === 'number'
-    && Number.isFinite(member.capacity) && typeof member.isActive === 'boolean'
-    && (typeof member.image === 'string' || member.image === null);
-}
-
-/** Validate stored JSON before using it. Older rows without bug IDs remain readable. */
-function frozenMemberKpi(value: Record<string, unknown>): MemberKpi | null {
-  if (!isMember(value.member) || typeof value.memberId !== 'string' || value.member.id !== value.memberId
-    || !validBand(value.band) || !(value.efficiency === null || typeof value.efficiency === 'number' && Number.isFinite(value.efficiency))) return null;
-  const numeric = ['capacityHours', 'creditedHours', 'deliveryRaw', 'deliveryScore', 'bugScore', 'bugsScored', 'pendingHours', 'openTasks', 'openBugs'] as const;
-  if (numeric.some((field) => typeof value[field] !== 'number' || !Number.isFinite(value[field]))) return null;
-  return {
-    memberId: value.memberId, member: { ...value.member, role: value.member.role === 'admin' || value.member.role === 'tech_lead' ? value.member.role : 'developer' },
-    capacityHours: value.capacityHours as number, creditedHours: value.creditedHours as number,
-    weekCapacityHours: typeof value.weekCapacityHours === 'number' && Number.isFinite(value.weekCapacityHours) ? value.weekCapacityHours : value.capacityHours as number,
-    deliveryRaw: value.deliveryRaw as number, deliveryScore: value.deliveryScore as number,
-    bugScore: value.bugScore as number, bugsScored: value.bugsScored as number,
-    efficiency: value.efficiency, band: value.band,
-    pendingHours: value.pendingHours as number, openTasks: value.openTasks as number, openBugs: value.openBugs as number,
-    scoredBugIds: Array.isArray(value.scoredBugIds) ? value.scoredBugIds.filter((id): id is string => typeof id === 'string') : [],
-    isLocked: true,
-  };
-}
-
-function getFrozenMember(data: DashboardData, weekStart: string, userId: string): MemberKpi | null {
-  const monday = getWeekStart(weekStart, data.settings.timezone);
-  const snapshot = data.snapshots?.find((row) => row.weekStart === monday && row.userId === userId);
-  return snapshot ? frozenMemberKpi(snapshot.value) : null;
-}
-
-function weeklyMembers(data: DashboardData, weekStart: string): Member[] {
-  const monday = getWeekStart(weekStart, data.settings.timezone);
-  const frozen = data.snapshots?.filter((row) => row.weekStart === monday)
-    .map((row) => frozenMemberKpi(row.value)).filter((row): row is MemberKpi => row !== null);
-  // A locked report describes the team that existed then, including its roles and active state.
-  if (frozen?.length) return frozen.map((row) => row.member);
+function weeklyMembers(data: DashboardData): Member[] {
   return data.members.filter((member) => member.isActive);
 }
 
@@ -216,10 +170,7 @@ function liveWorkload(memberId: string, data: DashboardData) {
 }
 
 function baseMemberKpi(member: Member, data: DashboardData, weekStart: string, now: Date): MemberKpi {
-  const frozen = getFrozenMember(data, weekStart, member.id);
-  if (frozen) return { ...frozen, ...liveWorkload(member.id, data) };
   const range = getWeekRange(weekStart, data.settings.timezone);
-  const monday = getWeekStart(weekStart, data.settings.timezone);
   const assigned = data.items.filter((item) => item.assigneeId === member.id);
   // A score during the week compares work done so far with the hours worked so far, including today.
   const capacityHours = calculateCapacity(member, data, weekStart, dateKey(now, data.settings.timezone));
@@ -230,9 +181,8 @@ function baseMemberKpi(member: Member, data: DashboardData, weekStart: string, n
   const creditedHours = roundHours(creditedRaw);
   const deliveryRaw = capacityHours > 0 ? creditedRaw / capacityHours * 100 : 0;
   const deliveryScore = Math.min(deliveryRaw, 100);
-  const previouslyScored = new Set(data.snapshots?.filter((row) => row.weekStart !== monday)
-    .flatMap((row) => Array.isArray(row.value.scoredBugIds) ? row.value.scoredBugIds.filter((id): id is string => typeof id === 'string') : []) || []);
-  const scores = assigned.filter((item) => item.type === 'bug' && !previouslyScored.has(item.id))
+  // A bug has one score at a time, so it counts in exactly one week.
+  const scores = assigned.filter((item) => item.type === 'bug')
     .map((item) => ({ ...getBugKpi(item, data, now), id: item.id }))
     .filter((bug) => bug.score !== null && bug.scoredAt && inRange(bug.scoredAt, range));
   const bugScore = scores.length ? scores.reduce((sum, bug) => sum + (bug.score || 0), 0) / scores.length : 100;
@@ -247,8 +197,6 @@ function baseMemberKpi(member: Member, data: DashboardData, weekStart: string, n
     deliveryScore: roundHours(deliveryScore),
     bugScore: roundHours(bugScore),
     bugsScored: scores.length,
-    scoredBugIds: scores.map((bug) => bug.id),
-    isLocked: false,
     efficiency,
     band: efficiencyBand(efficiency, data.settings),
     ...liveWorkload(member.id, data),
@@ -265,13 +213,12 @@ export function calculateMemberKpi(member: Member, data: DashboardData, weekStar
 }
 
 export function calculateTeamKpi(data: DashboardData, weekStart: string, now = new Date()): TeamKpi {
-  const base = weeklyMembers(data, weekStart).map((member) => baseMemberKpi(member, data, weekStart, now));
+  const base = weeklyMembers(data).map((member) => baseMemberKpi(member, data, weekStart, now));
   const developers = base.filter((kpi) => kpi.member.role === 'developer');
   const teamEfficiency = mean(developers.map((kpi) => kpi.efficiency).filter((score): score is number => score !== null));
   const capacityHours = roundHours(developers.reduce((sum, kpi) => sum + kpi.capacityHours, 0));
   const creditedHours = roundHours(developers.reduce((sum, kpi) => sum + kpi.creditedHours, 0));
   const bugsScored = developers.reduce((sum, kpi) => sum + kpi.bugsScored, 0);
-  const frozenTeamBand = data.snapshots?.find((row) => row.weekStart === getWeekStart(weekStart, data.settings.timezone) && validBand(row.value.teamBand))?.value.teamBand;
   return {
     members: developers,
     developers,
@@ -285,7 +232,7 @@ export function calculateTeamKpi(data: DashboardData, weekStart: string, now = n
     bugScore: bugsScored ? roundHours(developers.reduce((sum, kpi) => sum + kpi.bugScore * kpi.bugsScored, 0) / bugsScored) : 100,
     bugsScored,
     deliveryScore: capacityHours ? roundHours(Math.min(creditedHours / capacityHours * 100, 100)) : 0,
-    band: validBand(frozenTeamBand) ? frozenTeamBand : efficiencyBand(teamEfficiency, data.settings),
+    band: efficiencyBand(teamEfficiency, data.settings),
   };
 }
 

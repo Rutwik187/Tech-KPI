@@ -1,8 +1,8 @@
-import { and, desc, eq, inArray, notInArray, or, isNull, ne, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { headers } from "next/headers";
 import { db } from "@/db";
-import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, settings, snapshots, techRequests, ticketRequests, user, workItems } from "@/db/schema";
+import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, settings, techRequests, ticketRequests, user, workItems } from "@/db/schema";
 import type { DashboardData, DueDateRequest, Member, RequestComment, RequestEvent, Role, TechRequest, TicketRequest, WorkItem } from "@/lib/types";
 import { withDefaults } from "./default-settings";
 import { memberRole, requireSession } from "./authz";
@@ -117,18 +117,6 @@ export async function getDashboardData(requestHeaders?: Headers): Promise<Dashbo
   return loadDashboardData(currentUser);
 }
 
-/** Cron-only source. Its route must validate CRON_SECRET before calling this. */
-export async function getSnapshotSource(): Promise<DashboardData | null> {
-  const [identity] = await db.select({ identity: user, profile: memberProfiles }).from(user)
-    .leftJoin(memberProfiles, eq(memberProfiles.userId, user.id)).where(and(inArray(user.role, ["admin", "tech_lead"]), or(eq(user.banned, false), isNull(user.banned)), or(eq(memberProfiles.isActive, true), isNull(memberProfiles.userId))));
-  if (!identity || identity.identity.banned || identity.profile?.isActive === false) return null;
-  return loadDashboardData({
-    id: identity.identity.id, name: identity.identity.name, email: identity.identity.email,
-    image: identity.identity.image, role: memberRole(identity.identity.role), isActive: true, capacity: identity.profile?.capacity ?? 10,
-    joinedOn: identity.profile?.joinedOn,
-  });
-}
-
 /** Whether anyone active has the project manager role. Without one, new requests wait for the tech lead instead. */
 async function noProjectManager(): Promise<boolean> {
   const [row] = await db.select({ id: user.id }).from(user).leftJoin(memberProfiles, eq(memberProfiles.userId, user.id))
@@ -146,7 +134,7 @@ async function loadRequesterData(currentUser: Member): Promise<DashboardData> {
   ]);
   return {
     currentUser, members: [currentUser], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [],
-    settings: withDefaults(settingRows[0]?.value), mode: "live", snapshots: [], departments: departmentRows, techRequests: requests,
+    settings: withDefaults(settingRows[0]?.value), mode: "live", departments: departmentRows, techRequests: requests,
     ...(noManager ? { noProjectManager: true } : {}),
   };
 }
@@ -161,7 +149,7 @@ async function loadManagerData(currentUser: Member): Promise<DashboardData> {
   ]);
   return {
     currentUser, members: [currentUser], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [],
-    settings: withDefaults(settingRows[0]?.value), mode: "live", snapshots: [], departments: departmentRows, techRequests: requests,
+    settings: withDefaults(settingRows[0]?.value), mode: "live", departments: departmentRows, techRequests: requests,
   };
 }
 
@@ -171,7 +159,7 @@ async function loadDashboardData(currentUser: Member): Promise<DashboardData> {
   // The admin and the tech lead see the whole tech team. Only an admin also sees the people in teams outside tech.
   const isAdmin = leadsWork(currentUser);
   const orgAdmin = isOrgAdmin(currentUser);
-  const [itemRows, identities, projectRows, membershipRows, phaseRows, leaveRows, holidayRows, settingRows, snapshotRows, requestRows, dueDateRows, departmentRows, leaveRequestRows] = await Promise.all([
+  const [itemRows, identities, projectRows, membershipRows, phaseRows, leaveRows, holidayRows, settingRows, requestRows, dueDateRows, departmentRows, leaveRequestRows] = await Promise.all([
     db.select().from(workItems).where(isAdmin ? undefined : eq(workItems.assigneeId, currentUser.id)).orderBy(desc(workItems.createdAt)),
     db.select({ identity: user, profile: memberProfiles, microsoftObjectId: account.accountId }).from(user)
       .leftJoin(memberProfiles, eq(memberProfiles.userId, user.id))
@@ -182,7 +170,6 @@ async function loadDashboardData(currentUser: Member): Promise<DashboardData> {
     db.select().from(projectPhases).orderBy(projectPhases.position, projectPhases.name),
     db.select().from(leaves).where(isAdmin ? undefined : eq(leaves.userId, currentUser.id)),
     db.select().from(holidays), db.select().from(settings).where(eq(settings.id, 1)),
-    db.select({ userId: snapshots.userId, weekStart: snapshots.weekStart, value: snapshots.value }).from(snapshots).where(isAdmin ? undefined : eq(snapshots.userId, currentUser.id)),
     // The tech lead reviews everyone's requests. A developer sees only their own.
     db.select().from(ticketRequests).where(isAdmin ? undefined : eq(ticketRequests.requesterId, currentUser.id)).orderBy(desc(ticketRequests.createdAt)).limit(200),
     db.select().from(dueDateRequests).where(isAdmin ? undefined : eq(dueDateRequests.requesterId, currentUser.id)).orderBy(desc(dueDateRequests.createdAt)).limit(200),
@@ -193,16 +180,6 @@ async function loadDashboardData(currentUser: Member): Promise<DashboardData> {
   // The tech lead triages every team's requests. A developer sees the requests behind their own tickets and bugs.
   const techRequestRows = isAdmin ? await loadTechRequests(undefined, 500, currentUser.role)
     : itemIds.length ? await loadTechRequests(inArray(techRequests.itemId, itemIds), 500, "developer") : [];
-  if (!isAdmin) {
-    // A reassigned bug can already have a locked score under its previous owner. Send only that allocation.
-    const allocations = await db.select({ weekStart: snapshots.weekStart, bugIds: sql<unknown>`${snapshots.value}->'scoredBugIds'` })
-      .from(snapshots).where(ne(snapshots.userId, currentUser.id));
-    const assignedBugIds = new Set(itemRows.filter((item) => item.type === "bug").map((item) => item.id));
-    for (const allocation of allocations) {
-      const bugIds = Array.isArray(allocation.bugIds) ? allocation.bugIds.filter((id): id is string => typeof id === "string" && assignedBugIds.has(id)) : [];
-      if (bugIds.length) snapshotRows.push({ userId: "allocation", weekStart: allocation.weekStart, value: { scoredBugIds: bugIds } });
-    }
-  }
   const assignedProjects = new Set(membershipRows.filter((row) => row.userId === currentUser.id).map((row) => row.projectId));
   const historicalProjects = new Set([...itemRows, ...requestRows].map((row) => row.projectId));
   const visibleProjects = projectRows.filter((project) => isAdmin || project.id === ADHOC_PROJECT_ID || assignedProjects.has(project.id) || historicalProjects.has(project.id));
@@ -239,7 +216,7 @@ async function loadDashboardData(currentUser: Member): Promise<DashboardData> {
     }),
     phases: phaseRows.filter((phase) => visibleProjectIds.has(phase.projectId)),
     items: itemRows.map(serializeItem), requests: requestRows.map(serializeRequest), dueDateRequests: dueDateRows.map(serializeDueDateRequest), activities: activityRows.map((activity) => ({ ...activity, createdAt: activity.createdAt.toISOString() })),
-    leaveRequests: leaveRequestRows.map(r => ({ ...r, reviewedAt: r.reviewedAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() })), leaves: leaveRows, holidays: holidayRows, settings: appSettings, mode: "live", snapshots: snapshotRows,
+    leaveRequests: leaveRequestRows.map(r => ({ ...r, reviewedAt: r.reviewedAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() })), leaves: leaveRows, holidays: holidayRows, settings: appSettings, mode: "live",
     departments: departmentRows, techRequests: techRequestRows,
     ...(await noProjectManager() ? { noProjectManager: true } : {}),
   };

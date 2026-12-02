@@ -823,7 +823,7 @@ export function viewAs(data: DashboardData, viewerId: string | null): DashboardD
     return { ...data, currentUser: viewer, members: data.members.filter(m => m.role !== 'requester'),
       activities: data.activities.filter(a => !a.action.startsWith('department.') && !requesterIds.has(a.entityId)) };
   }
-  const requestsOnly = { members: [viewer], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [], snapshots: [] };
+  const requestsOnly = { members: [viewer], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [] };
   if (viewer.role === 'project_manager') {
     // Every team's requests, with comments and a summary of the work each became. No tickets, people, or scores.
     return { ...data, ...requestsOnly, currentUser: viewer, techRequests: data.techRequests.map(r => ({ ...r, work: requestWork(data, r) })) };

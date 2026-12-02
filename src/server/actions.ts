@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { DeleteObjectCommand } from "@aws-sdk/client-s3";
-import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, session, settings, snapshots, techRequests, ticketRequests, user, workItems } from "@/db/schema";
+import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, session, settings, techRequests, ticketRequests, user, workItems } from "@/db/schema";
 import type { Member, TechRequestStatus } from "@/lib/types";
 import { attachmentBucket, storageClient } from "@/lib/storage";
 import { canSeeRequest } from "./request-access";
@@ -177,7 +177,7 @@ function assertAllowed(actor: Member, action: DataAction["action"]) {
   if (needed && !mayDo(actor, action)) requireCapability(actor, needed[0]);
 }
 /**
- * Whether a person left anything behind: a Microsoft sign-in, requests, comments, files, tickets, leave, scores, or any change
+ * Whether a person left anything behind: a Microsoft sign-in, requests, comments, files, tickets, leave, or any change
  * they made. Deleting their account would delete or orphan these, so such a person keeps their account with access turned off.
  */
 async function hasHistory(tx: Tx, id: string): Promise<boolean> {
@@ -191,7 +191,6 @@ async function hasHistory(tx: Tx, id: string): Promise<boolean> {
     tx.select({ id: ticketRequests.id }).from(ticketRequests).where(eq(ticketRequests.requesterId, id)).limit(1),
     tx.select({ id: leaveRequests.id }).from(leaveRequests).where(eq(leaveRequests.requesterId, id)).limit(1),
     tx.select({ id: leaves.id }).from(leaves).where(eq(leaves.userId, id)).limit(1),
-    tx.select({ userId: snapshots.userId }).from(snapshots).where(eq(snapshots.userId, id)).limit(1),
     tx.select({ userId: projectMembers.userId }).from(projectMembers).where(eq(projectMembers.userId, id)).limit(1),
   ]);
   return checks.some((rows) => rows.length > 0);

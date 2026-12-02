@@ -191,10 +191,6 @@ export const settings = pgTable("tech_kpi_settings", {
   id: integer("id").primaryKey().default(1), value: jsonb("value").$type<Settings>().notNull(),
   updatedAt: stamp("updated_at").defaultNow().notNull(),
 }, (t) => [check("tech_kpi_settings_singleton", sql`${t.id} = 1`)]);
-export const snapshots = pgTable("tech_kpi_weekly_snapshot", {
-  userId: text("user_id").notNull().references(() => user.id), weekStart: date("week_start", { mode: "string" }).notNull(),
-  value: jsonb("value").$type<Record<string, unknown>>().notNull(), computedAt: stamp("computed_at").defaultNow().notNull(),
-}, (t) => [primaryKey({ columns: [t.userId, t.weekStart] })]);
 /** A file on one ticket or bug (`itemId`), or on one request (`requestId`). The file itself is in the private storage bucket. */
 export const attachments = pgTable("tech_kpi_attachment", {
   id: uuid("id").defaultRandom().primaryKey(), itemId: uuid("item_id").references(() => workItems.id, { onDelete: "cascade" }),

@@ -38,7 +38,7 @@ export function SettingsPage({ data, mutate, busy, onHoliday }: { data: Dashboar
     return <FormField>{label}<Input type="number" min={name.includes('Capacity') || name.endsWith('TargetHours') ? .5 : 0} max={max} step={name.includes('Weight') ? 1 : .5} required value={String(settings[key])} onChange={event => update(key, Number(event.target.value) as never)} />{help && <span className="field-help">{help}</span>}</FormField>;
   }
   return <>
-    <Alert className="settings-notice"><CircleHelp size={17} /><AlertDescription><p>These rules set every score in the workspace. Weeks that are already locked keep the rules they had.</p></AlertDescription></Alert>
+    <Alert className="settings-notice"><CircleHelp size={17} /><AlertDescription><p>These rules set every score in the workspace, for past weeks too.</p></AlertDescription></Alert>
     <form className="settings-form" onSubmit={save}>
       {validationError && <Alert variant="destructive"><AlertTriangle /><AlertTitle>Check your settings</AlertTitle><AlertDescription>{validationError}</AlertDescription></Alert>}
       <div className="settings-row">

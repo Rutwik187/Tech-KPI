@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { serializeSignedCookie } from "better-call";
 import { and, eq, or } from "drizzle-orm";
 import { db } from "@/db";
-import { account, activities, memberProfiles, session, snapshots, user } from "@/db/schema";
+import { account, activities, memberProfiles, session, user } from "@/db/schema";
 import { auth } from "@/lib/auth";
 import type { Member, Role } from "@/lib/types";
 import { storedRole } from "./authz";
@@ -57,11 +57,10 @@ export async function createOfflineSessionFixture({ baseURL, role, name }: { bas
   }
 }
 
-/** Removes a temporary test person and what they left: sessions, scores, and history. Only the exact id and email match. */
+/** Removes a temporary test person and what they left: sessions and history. Only the exact id and email match. */
 export async function disposeOfflineFixture(id: string, email: string) {
   await db.transaction(async (tx) => {
     await tx.delete(activities).where(or(eq(activities.actorId, id), eq(activities.entityId, id)));
-    await tx.delete(snapshots).where(eq(snapshots.userId, id));
     await tx.delete(user).where(and(eq(user.id, id), eq(user.email, email)));
   });
 }

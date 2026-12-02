@@ -120,6 +120,13 @@
       "when": 1795710000000,
       "tag": "0016_mail_account",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795720000000,
+      "tag": "0017_remove_weekly_lock",
+      "breakpoints": true
     }
   ]
 }
