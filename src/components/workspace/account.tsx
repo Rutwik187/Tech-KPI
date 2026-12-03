@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { LoaderCircle, LogOut, ShieldCheck } from 'lucide-react';
 import type { DashboardData } from '@/lib/types';
+import { isTechTeam } from '@/lib/permissions';
 import { findDepartment, roleLabel, type MutationFn } from './lib';
 import { Switch } from '@/components/ui/switch';
 import { authClient } from '@/lib/auth-client';
@@ -18,6 +19,9 @@ export function Account({ data, mutate, busy: saving }: { data: DashboardData; m
   const router = useRouter();
   const user = data.currentUser;
   const requester = user.role === 'requester';
+  const emailDetails = isTechTeam(user) ? 'Get request updates and reminders to log your work.'
+    : requester ? 'Get updates on your requests, plans, and comments.'
+      : 'Get updates on requests that need your review.';
   const role = requester ? user.isTeamLead ? 'Team lead' : 'Team member' : roleLabel(data, user);
   async function signOut() {
     setBusy(true);
@@ -47,7 +51,7 @@ export function Account({ data, mutate, busy: saving }: { data: DashboardData; m
     </Panel>
     <Panel title="Emails" className="account-emails">
       <label className="email-toggle">
-        <span><strong>Email me workspace updates</strong><span>{requester ? 'Get updates on your requests, plans, and comments.' : 'Get updates on requests and reminders about assigned tickets that are due.'}</span></span>
+        <span><strong>Email me workspace updates</strong><span>{emailDetails}</span></span>
         <Switch checked={user.emailNotifications !== false} disabled={saving} onCheckedChange={on => void mutate({ action: 'updateMyPreferences', emailNotifications: on }, on ? 'Workspace emails are on.' : 'Workspace emails are off.')} aria-label="Email me workspace updates" />
       </label>
       <p className="form-help">Emails go to {user.email}.</p>

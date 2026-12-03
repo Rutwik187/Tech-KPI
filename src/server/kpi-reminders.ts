@@ -1,7 +1,9 @@
-import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { holidays, leaves, memberProfiles, notifications, settings, user, workItems } from "@/db/schema";
+import { holidays, leaves, memberProfiles, notifications, settings, user } from "@/db/schema";
 import { dateKey, isWorkingDay, localDate } from "@/lib/kpi/calendar";
+import { isTechTeam, leadsWork } from "@/lib/permissions";
+import { memberRole } from "./authz";
 import { withDefaults } from "./default-settings";
 import { isTestAddress, KPI_REMINDER_KIND, sendMail } from "./mailer";
 import { compose } from "./notify";
@@ -30,41 +32,38 @@ export async function sendKpiReminders(now = new Date()) {
       id: user.id,
       name: user.name,
       email: user.email,
-      count: sql<number>`count(*)::int`,
-    }).from(workItems)
-      .innerJoin(user, eq(user.id, workItems.assigneeId))
+      role: user.role,
+    }).from(user)
       .leftJoin(memberProfiles, eq(memberProfiles.userId, user.id))
       .leftJoin(leaves, and(eq(leaves.userId, user.id), eq(leaves.date, date), eq(leaves.type, "full_day")))
       .where(and(
-        eq(workItems.type, "task"),
-        inArray(workItems.status, ["todo", "in_progress", "blocked"]),
-        lte(workItems.dueDate, date),
         sql`${user.banned} IS NOT TRUE`,
         sql`${memberProfiles.isActive} IS NOT FALSE`,
         sql`${memberProfiles.emailNotifications} IS NOT FALSE`,
         isNull(leaves.id),
-      ))
-      .groupBy(user.id);
+      ));
 
-    const rows = people.filter((person) => !attempted.has(person.id) && !isTestAddress(person.email)).map((person) => ({
-      userId: person.id,
-      email: person.email,
-      kind: KPI_REMINDER_KIND,
-      entityId: date,
-      attempts: 1,
-      ...compose({
-        workspace: "KPI Dashboard",
-        subject: "KPI Dashboard ticket reminder",
-        heading: "A quick ticket update",
-        intro: [
-          `Hi ${person.name},`,
-          `You have ${person.count} open ${person.count === 1 ? "ticket" : "tickets"} due today or overdue.`,
-          "When you have a moment, please share any status changes or blockers so the team can help.",
-        ],
-        footer: "You can turn off these reminders on My account.",
-        button: { label: "Open KPI Dashboard", path: "/dashboard" },
-      }),
-    }));
+    const rows = people.map((person) => ({ ...person, role: memberRole(person.role) }))
+      .filter((person) => isTechTeam(person.role) && !attempted.has(person.id) && !isTestAddress(person.email))
+      .map((person) => ({
+        userId: person.id,
+        email: person.email,
+        kind: KPI_REMINDER_KIND,
+        entityId: date,
+        attempts: 1,
+        ...compose({
+          workspace: "KPI Dashboard",
+          subject: "KPI Dashboard reminder to log today’s work",
+          heading: "A quick check-in on today’s work",
+          intro: [
+            `Hi ${person.name},`,
+            `When you have a moment, please ${leadsWork(person.role) ? "add" : "request"} a ticket for any work you did today that isn’t on the dashboard yet. Include a brief summary of what you did.`,
+            "If anything changed on an existing ticket, please update its status or flag a blocker so the team can help.",
+          ],
+          footer: "You can turn off these reminders on My account.",
+          button: { label: "Open KPI Dashboard", path: "/dashboard" },
+        }),
+      }));
     if (!rows.length) return [];
     return tx.insert(notifications).values(rows).returning();
   });
