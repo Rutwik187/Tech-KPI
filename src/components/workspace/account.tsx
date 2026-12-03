@@ -47,8 +47,8 @@ export function Account({ data, mutate, busy: saving }: { data: DashboardData; m
     </Panel>
     <Panel title="Emails" className="account-emails">
       <label className="email-toggle">
-        <span><strong>Email me about requests</strong><span>{requester ? 'When your request moves forward, when a plan is ready for you, and when someone writes to you.' : 'When a request needs you, when it moves forward, and when someone writes to you.'}</span></span>
-        <Switch checked={user.emailNotifications !== false} disabled={saving} onCheckedChange={on => void mutate({ action: 'updateMyPreferences', emailNotifications: on }, on ? 'You will get request emails.' : 'Request emails are off. You still see everything here.')} aria-label="Email me about requests" />
+        <span><strong>Email me workspace updates</strong><span>{requester ? 'Get updates on your requests, plans, and comments.' : 'Get updates on requests and reminders about assigned tickets that are due.'}</span></span>
+        <Switch checked={user.emailNotifications !== false} disabled={saving} onCheckedChange={on => void mutate({ action: 'updateMyPreferences', emailNotifications: on }, on ? 'Workspace emails are on.' : 'Workspace emails are off.')} aria-label="Email me workspace updates" />
       </label>
       <p className="form-help">Emails go to {user.email}.</p>
     </Panel>

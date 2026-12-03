@@ -17,6 +17,7 @@ import { open, seal } from "./secret-box";
  */
 const KEEP_WAITING_DAYS = 3;
 const MAX_ATTEMPTS = 5;
+export const KPI_REMINDER_KIND = "kpi.status_reminder";
 const LOGIN = "https://login.microsoftonline.com";
 export const MAILBOX_SCOPE = "offline_access https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read";
 
@@ -103,11 +104,14 @@ async function mailboxAccessToken(mailbox: typeof mailAccount.$inferSelect): Pro
 }
 
 /** Sends one email. Throws a short reason when it cannot, for example when no mailbox is connected. */
-export async function sendMail(message: { to: string; subject: string; html: string }) {
+export async function sendMail(message: { to: string; subject: string; html: string; requiredFrom?: string }) {
   if (!microsoftReady()) throw new Error("Email is not set up. The Microsoft sign-in settings are missing on the server.");
   const mailbox = await connectedMailbox();
   const from = process.env.MAIL_FROM?.trim();
   if (!mailbox && !from) throw new Error("Email is not set up. Connect the sending mailbox with npm run mail:connect.");
+  if (message.requiredFrom && (mailbox?.email ?? from)?.toLowerCase() !== message.requiredFrom.toLowerCase()) {
+    throw new Error(`Email requires the ${message.requiredFrom} mailbox.`);
+  }
   const token = mailbox ? await mailboxAccessToken(mailbox) : await appAccessToken();
   const path = mailbox ? "me" : `users/${encodeURIComponent(from!)}`;
   const response = await fetch(`https://graph.microsoft.com/v1.0/${path}/sendMail`, {
@@ -147,7 +151,7 @@ export async function deliverPending(limit = 25): Promise<number> {
     if (!mailbox) return 0;
     try { await mailboxAccessToken(mailbox); } catch { return 0; }
   }
-  const waiting = await db.select().from(notifications).where(eq(notifications.status, "pending")).orderBy(notifications.createdAt).limit(limit);
+  const waiting = await db.select().from(notifications).where(and(eq(notifications.status, "pending"), sql`${notifications.kind} <> ${KPI_REMINDER_KIND}`)).orderBy(notifications.createdAt).limit(limit);
   let sent = 0;
   for (const row of waiting) {
     const [claimed] = await db.update(notifications).set({ attempts: row.attempts + 1 })

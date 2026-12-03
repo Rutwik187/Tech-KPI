@@ -57,21 +57,22 @@ function appUrl(path: string) {
 }
 
 /** A short, plain email: a heading, a sentence or two, a few facts, an optional quote, and one button. */
-function compose(input: { subject: string; heading: string; intro: string; facts?: [string, string][]; quote?: string; quoteLabel?: string; button: { label: string; path: string } }) {
+export function compose(input: { workspace?: string; footer?: string; subject: string; heading: string; intro: string | string[]; facts?: [string, string][]; quote?: string; quoteLabel?: string; button: { label: string; path: string } }) {
   const url = appUrl(input.button.path);
+  const paragraphs = typeof input.intro === "string" ? [input.intro] : input.intro;
   const facts = (input.facts ?? []).filter(([, value]) => value);
   const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2430">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;border:1px solid #e3e6eb">
-<tr><td style="padding:24px 28px 8px;font-size:13px;color:#6b7280;letter-spacing:.02em">Urban Gabru · Tech requests</td></tr>
+<tr><td style="padding:24px 28px 8px;font-size:13px;color:#6b7280;letter-spacing:.02em">Urban Gabru · ${escape(input.workspace ?? "Tech requests")}</td></tr>
 <tr><td style="padding:0 28px;font-size:19px;font-weight:600;line-height:1.35">${escape(input.heading)}</td></tr>
-<tr><td style="padding:10px 28px 0;font-size:14.5px;line-height:1.6">${escape(input.intro)}</td></tr>
+${paragraphs.map((paragraph) => `<tr><td style="padding:10px 28px 0;font-size:14.5px;line-height:1.6">${escape(paragraph)}</td></tr>`).join("\n")}
 ${facts.length ? `<tr><td style="padding:14px 28px 0"><table role="presentation" cellpadding="0" cellspacing="0" style="font-size:13.5px;line-height:1.6">${facts.map(([label, value]) => `<tr><td style="padding:2px 16px 2px 0;color:#6b7280;white-space:nowrap;vertical-align:top">${escape(label)}</td><td style="padding:2px 0">${escape(value)}</td></tr>`).join("")}</table></td></tr>` : ""}
 ${input.quote ? `<tr><td style="padding:14px 28px 0">${input.quoteLabel ? `<div style="font-size:12.5px;color:#6b7280;margin-bottom:4px">${escape(input.quoteLabel)}</div>` : ""}<div style="padding:10px 14px;border-left:3px solid #3b5bdb;background:#f6f7fb;border-radius:0 8px 8px 0;font-size:14px;line-height:1.6;white-space:pre-wrap">${escape(input.quote)}</div></td></tr>` : ""}
 <tr><td style="padding:20px 28px 26px"><a href="${escape(url)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#3b5bdb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600">${escape(input.button.label)}</a></td></tr>
 </table>
-<p style="max-width:560px;margin:14px auto 0;font-size:12px;color:#8a8f98;line-height:1.5">You get this because you work with requests in the Urban Gabru tech workspace. Turn these emails off on My account.</p>
+<p style="max-width:560px;margin:14px auto 0;font-size:12px;color:#8a8f98;line-height:1.5">${escape(input.footer ?? "You get this because you work with requests in the Urban Gabru tech workspace. Turn these emails off on My account.")}</p>
 </body></html>`;
-  const text = [input.heading, "", input.intro, ...facts.map(([label, value]) => `${label}: ${value}`), ...(input.quote ? ["", `${input.quoteLabel ?? ""}`.trim(), input.quote] : []), "", `${input.button.label}: ${url}`].join("\n");
+  const text = [input.heading, "", paragraphs.join("\n\n"), ...facts.map(([label, value]) => `${label}: ${value}`), ...(input.quote ? ["", `${input.quoteLabel ?? ""}`.trim(), input.quote] : []), "", `${input.button.label}: ${url}`].join("\n");
   return { subject: input.subject, html, text };
 }
 
