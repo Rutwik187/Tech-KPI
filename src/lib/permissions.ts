@@ -32,12 +32,12 @@ const ROLE_CAPABILITIES: Record<Role, readonly Capability[]> = {
 
 export const ROLES: readonly Role[] = ['admin', 'tech_lead', 'project_manager', 'developer', 'requester'];
 /** What people read for each role. Someone from another team is a "requester" in the code. */
-export const ROLE_NAMES: Record<Role, string> = { admin: 'Admin', tech_lead: 'Tech lead', project_manager: 'Project manager', developer: 'Developer', requester: 'Other team' };
+export const ROLE_NAMES: Record<Role, string> = { admin: 'Admin', tech_lead: 'Tech lead', project_manager: 'Product manager', developer: 'Developer', requester: 'Other team' };
 /** One sentence per role, for the people form. */
 export const ROLE_HELP: Record<Role, string> = {
   admin: 'Admins can do everything: people and roles, teams outside tech, who can sign in, the activity log, and all of the tech lead’s work.',
-  tech_lead: 'The tech lead runs the tech team: tickets, bugs, projects, approvals, leave, KPI settings, and assigning requests. They add developers and project managers.',
-  project_manager: 'Project managers review requests from every team. They ask questions, correct the details, and forward each request to the tech lead or decline it. They never see tickets or scores.',
+  tech_lead: 'The tech lead runs the tech team: tickets, bugs, projects, approvals, leave, KPI settings, and assigning requests. They add developers and Product managers.',
+  project_manager: 'Product managers answer queries and approve requests for features, tools, and changes before handing them to Tech.',
   developer: 'Developers see and update their own tickets and bugs, and can request tickets and leave for themselves.',
   requester: 'People from other teams, such as Sales, raise requests for their team and follow them. They see their team’s requests, never tickets or scores.',
 };
@@ -52,7 +52,7 @@ export function can(who: WithRole, capability: Capability): boolean {
 export function leadsWork(who: WithRole): boolean { return can(who, 'work.manage'); }
 /** Only an admin. */
 export function isOrgAdmin(who: WithRole): boolean { return can(who, 'org.manage'); }
-/** The roles a person may give to someone, and the people they may change. A tech lead manages developers and project managers. */
+/** The roles a person may give to someone, and the people they may change. A tech lead manages developers and Product managers. */
 export function manageableRoles(who: WithRole): Role[] {
   const role = roleOf(who);
   return role === 'admin' ? [...ROLES] : role === 'tech_lead' ? ['developer', 'project_manager'] : [];
@@ -72,7 +72,7 @@ export function ownsNoWork(who: WithRole): boolean {
  * The capability each change needs, by its action name. A person needs one of the listed capabilities. `null` means anyone
  * signed in, with the record checked when the change runs: comments on a request the person can see.
  * Some changes check more when they run: a developer updates only their own tickets, and a tech lead changes only developers
- * and project managers. The server refuses any action missing from this table.
+ * and Product managers. The server refuses any action missing from this table.
  */
 export const ACTION_CAPABILITY = {
   createItem: ['work.manage'], createTickets: ['work.manage'], approveTicketRequest: ['work.manage'], declineTicketRequest: ['work.manage'],
@@ -85,6 +85,8 @@ export const ACTION_CAPABILITY = {
   createDepartment: ['org.manage'], updateDepartment: ['org.manage'],
   createTechRequest: ['requests.raise'], updateTechRequest: ['requests.raise'], withdrawTechRequest: ['requests.raise'],
   editTechRequest: ['requests.review'], forwardTechRequest: ['requests.review'], declineTechRequest: ['requests.review'],
+  approveProductRequest: ['requests.review'], answerQuery: ['requests.review'], respondToAnswer: ['requests.raise'], rerouteTicket: ['requests.review'],
+  decideDepartmentApproval: ['requests.raise', 'org.manage'],
   assignTechRequest: ['requests.assign'], returnTechRequest: ['requests.assign'],
   addRequestComment: null, deleteRequestComment: null,
   savePlan: ['requests.review'], sharePlan: ['requests.review'], confirmPlan: ['requests.raise'],
@@ -104,7 +106,7 @@ export const DENIED: Record<Capability, string> = {
   'people.manage': 'Only an admin or the tech lead can change people.',
   'work.manage': 'Only the tech lead or an admin can make this change.',
   'settings.manage': 'Only the tech lead or an admin can change settings.',
-  'requests.review': 'Only a project manager, the tech lead, or an admin can review requests.',
+  'requests.review': 'Only a Product manager, the tech lead, or an admin can review requests.',
   'requests.assign': 'Only the tech lead or an admin can assign requests.',
   'requests.raise': 'Requests come from other teams. Add a ticket instead.',
   'work.own': 'This is for developers, for their own work.',

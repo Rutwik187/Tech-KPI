@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { useSearchParams } from 'next/navigation';
 import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CheckCheck, CircleHelp, Clock3, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
 import type { DashboardData, Member, RequestCategory, RequestComment, RequestEvent, RequestPlan, TechRequest, WorkItem } from '@/lib/types';
+import { legacyCategory, needsDepartmentReview, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
 import { isOrgAdmin, leadsWork } from '@/lib/permissions';
 import { ADHOC_PROJECT_ID } from '@/lib/project-defaults';
 import { addWorkingHours, dateKey, getWorkCalendar } from '@/lib/kpi';
@@ -91,6 +92,40 @@ function RequestProgress({ data, request }: { data: DashboardData; request: Tech
   const stage = requestStage(data, request);
   const work = requestWork(data, request);
   // With no project manager, a request goes from raised straight to the tech lead, so that step is left out.
+  if (request.intake) {
+    const { category, queue } = request.intake;
+    const smallChange = request.history.some(event => event.action === 'tech_request.product_approved' && event.payload.smallChange);
+    const productStage = !request.productApprovedAt ? 'Approval' : !request.sharedPlan ? 'Ideation' : 'Discussion';
+    const steps = category === 'query' ? ['Raised', queue === 'product' ? 'Product manager' : 'Tech lead', 'Answered']
+      : queue === 'product' && category === 'request' && !smallChange ? ['Raised', 'Approval', 'Ideation', 'Discussion', 'Tech', 'Done']
+      : category === 'complaint' ? ['Raised', 'Tech', 'Fixing', 'Verify', 'Closed']
+      : request.approvalDepartmentId ? ['Raised', 'Approval', 'Tech', 'Done'] : ['Raised', 'Tech', 'Done'];
+    const active = category === 'query' ? (stage === 'answered' || stage === 'closed' ? 'Answered' : steps[1])
+      : stage === 'with_pm' ? productStage
+      : stage === 'waiting_approval' ? 'Approval'
+      : stage === 'done' ? steps.at(-1)
+      : category === 'complaint' && stage === 'checking' ? 'Verify'
+      : category === 'complaint' && (stage === 'assigned' || stage === 'in_progress') ? 'Fixing' : 'Tech';
+    const current = steps.indexOf(active ?? '');
+    const complete = stage === 'done' || stage === 'closed';
+    const instruction = stage === 'waiting_approval' ? 'The team lead who owns this tool or data reviews it before Tech takes it.'
+      : stage === 'answered' ? 'Read the answer and let the queue owner know if it helped.'
+      : stage === 'closed' ? 'The query is closed.'
+      : stage === 'with_pm' && category === 'request' ? (productStage === 'Approval' ? 'The Product manager reviews this with the CEO.'
+        : productStage === 'Ideation' ? 'The Product manager is preparing a plan.' : request.sharedPlan?.confirmedAt ? 'The Product manager can now hand the confirmed plan to Tech.' : 'Review the plan before Product sends it to Tech.')
+      : stage === 'with_pm' && category === 'query' ? 'The Product manager will reply here.'
+      : stage === 'with_lead' ? 'The Tech lead will review this ticket.'
+      : stage === 'done' ? 'The work is complete.' : work ? `${work.assigneeName} has the work.` : '';
+    return <div className="request-progress">
+      <ol className="request-steps" style={{ '--request-step-count': steps.length } as CSSProperties} aria-label={`Progress: ${active ?? stageLabels[stage]}`}>
+        {steps.map((label, index) => <li key={label} className={clsx((complete || index < current) && 'is-done', !complete && index === current && 'is-current')} aria-current={!complete && index === current ? 'step' : undefined}>
+          <span aria-hidden="true">{complete || index < current ? <Check /> : null}</span><em>{label}</em>
+        </li>)}
+      </ol>
+      {smallChange && request.forwardedAt && <p className="request-progress-line">Small change, sent to Tech</p>}
+      <p className="request-progress-line">{instruction}</p>
+    </div>;
+  }
   const steps = data.noProjectManager ? STEPS.filter(label => label !== 'Project manager') : STEPS;
   const step = (stage === 'with_pm' ? 1 : stage === 'with_lead' ? 2 : stage === 'done' ? 4 : 3) - (data.noProjectManager && stage !== 'with_pm' ? 1 : 0);
   const last = steps.length - 1;
@@ -103,7 +138,7 @@ function RequestProgress({ data, request }: { data: DashboardData; request: Tech
     : stage === 'checking' ? `${who} finished it. The tech lead is checking it.`
     : `Done${work?.doneAt ? ` on ${displayDate(work.doneAt, { weekday: 'short' })}` : ''}.`;
   return <div className="request-progress">
-    <ol className="request-steps" aria-label={`Progress: ${stageLabels[stage]}`}>
+    <ol className="request-steps" style={{ '--request-step-count': steps.length } as CSSProperties} aria-label={`Progress: ${stageLabels[stage]}`}>
       {steps.map((label, index) => <li key={label} className={clsx(index < step && 'is-done', index === step && 'is-current', step === last && 'is-done')}>
         <span aria-hidden="true">{index < step || step === last ? <Check /> : null}</span><em>{label}</em>
       </li>)}
@@ -141,9 +176,10 @@ function TechRequestCard({ data, request, showRequester, onOpen, actions, childr
     </header>
     <Button variant="ghost" className="request-title-link" onClick={() => onOpen(request)}>{request.title}</Button>
     <div className="request-facts">
-      <span className="request-category">{categoryIcons[request.category]}{categoryLabel(request.category)}</span>
+      <span className="request-category">{categoryIcons[request.category]}{request.intake ? `${ticketCategories[request.intake.category].label} · ${request.intake.label}` : categoryLabel(request.category)}</span>
+      {request.intake && <Badge variant="outline">{request.status === 'forwarded' || request.itemId || request.intake.queue === 'tech' ? 'Tech' : 'Product'}</Badge>}
       {request.tool && <span className="request-tool">{request.tool}</span>}
-      <PriorityBadge priority={request.priority} />
+      {request.intake?.category !== 'query' && <PriorityBadge priority={request.priority} />}
       {request.neededBy && <span className={clsx((late || soon) && 'due-overdue')}><CalendarDays />Needed by {displayDate(request.neededBy, { weekday: 'short' })}</span>}
     </div>
     <RequestDetails text={request.description} />
@@ -162,21 +198,9 @@ function TechRequestCard({ data, request, showRequester, onOpen, actions, childr
   </article>;
 }
 
-/** First visit: what a request is for, and what happens after it is sent. */
 function HowRequestsWork({ onRaise }: { onRaise: () => void }) {
-  return <Panel className="how-requests">
-    <div className="how-requests-body">
-      <div className="how-requests-intro">
-        <h2>Need something from the tech team?</h2>
-        <p>Ask for a new tool, a change to a tool you use, a fix, a report, or access. Attach screenshots or documents if they help.</p>
-      </div>
-      <ol className="how-requests-steps">
-        <li><span>1</span><div><strong>Raise a request</strong><p>Say what you need and why. Add files and links.</p></div></li>
-        <li><span>2</span><div><strong>A project manager reviews it</strong><p>They may ask a question, then send it to the tech lead.</p></div></li>
-        <li><span>3</span><div><strong>The tech lead assigns it</strong><p>A developer works on it. Follow every step here.</p></div></li>
-      </ol>
-      <Button size="lg" onClick={onRaise}><Plus data-icon="inline-start" />Raise a request</Button>
-    </div>
+  return <Panel title="Ask. Request. Report." action={<Button size="lg" onClick={onRaise}><Plus data-icon="inline-start" />Raise a ticket</Button>}>
+    <p>Product answers questions and reviews requests for new features, tools, and changes. Tech handles problems, access, accounts, and data.</p>
   </Panel>;
 }
 
@@ -190,8 +214,11 @@ export function MyRequests({ data, onRaise, onOpen, onEdit, mutate, busy }: MyRe
   const me = data.currentUser;
   const team = findDepartment(data, me.departmentId);
   const [withdrawing, setWithdrawing] = useState<string | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState('all');
   // The server sends a requester their own and their team's requests, and nothing else.
-  const shown = data.techRequests;
+  const approvals = data.techRequests.filter(request => requestPermissions(data, request).departmentApproval);
+  const teamTickets = data.techRequests.filter(request => request.departmentId === me.departmentId || request.requesterId === me.id);
+  const shown = teamTickets.filter(request => categoryFilter === 'all' || request.intake?.category === categoryFilter);
   const stageOf = (request: TechRequest) => requestStage(data, request);
   const open = shown.filter(r => OPEN_STAGES.includes(stageOf(r))).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const closed = shown.filter(r => !OPEN_STAGES.includes(stageOf(r))).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -211,35 +238,44 @@ export function MyRequests({ data, onRaise, onOpen, onEdit, mutate, busy }: MyRe
   };
 
   return <>
-    {shown.length === 0 && <HowRequestsWork onRaise={onRaise} />}
+    {approvals.length > 0 && <Panel title="Department approvals" count={approvals.length}>
+      <div className="request-list">{approvals.map(request => <TechRequestCard key={request.id} data={data} request={request} showRequester onOpen={onOpen} />)}</div>
+    </Panel>}
+    {teamTickets.length === 0 && <HowRequestsWork onRaise={onRaise} />}
+    {teamTickets.length > 0 && <FormSelect aria-label="Filter by ticket category" value={categoryFilter} onValueChange={setCategoryFilter}>
+      <option value="all">All categories</option>
+      {Object.entries(ticketCategories).map(([key, category]) => <option key={key} value={key}>{category.label}</option>)}
+    </FormSelect>}
     {shown.length > 0 && <div className="team-overview-strip request-strip">
       <div><span className="mini-metric-icon"><Hourglass /></span><strong>{count(['with_pm', 'with_lead'])}</strong><span>being reviewed</span></div>
       <div><span className="mini-metric-icon"><Clock3 /></span><strong>{count(['assigned', 'in_progress', 'checking'])}</strong><span>with a developer</span></div>
       <div><span className="mini-metric-icon"><CheckCheck /></span><strong>{count(['done'])}</strong><span>done</span></div>
     </div>}
-    {shown.length > 0 && <>
+    {teamTickets.length > 0 && <>
       <Panel title={team ? `Open in ${team.name}` : 'Open'} count={open.length}>
         {open.length
           ? <div className="request-list">{open.map(card)}</div>
-          : <EmptyState compact title="Nothing open" description={team ? `${team.name} has no open requests.` : 'Every request you raised is done or closed.'} action={<Button variant="outline" onClick={onRaise}><Plus data-icon="inline-start" />Raise a request</Button>} />}
+          : <EmptyState compact title="Nothing open" description={categoryFilter === 'all' ? 'There are no open tickets for your team.' : 'There are no open tickets in this category.'} action={<Button variant="outline" onClick={onRaise}><Plus data-icon="inline-start" />Raise a ticket</Button>} />}
       </Panel>
-      {closed.length > 0 && <Panel title="Done and declined" count={closed.length}>
+      {closed.length > 0 && <Panel title="Closed" count={closed.length}>
         <div className="request-list">{closed.map(card)}</div>
       </Panel>}
     </>}
   </>;
 }
 
-type InboxTab = 'with_pm' | 'with_lead' | 'active' | 'done' | 'declined' | 'all';
-const ALL_STAGES: RequestStage[] = ['with_pm', 'with_lead', 'assigned', 'in_progress', 'checking', 'done', 'declined'];
+type InboxTab = 'approval' | 'answered' | 'with_pm' | 'with_lead' | 'active' | 'done' | 'declined' | 'all';
+const ALL_STAGES: RequestStage[] = ['with_pm', 'with_lead', 'assigned', 'in_progress', 'checking', 'done', 'declined', 'answered', 'closed', 'waiting_approval'];
 /** The tabs in the order each person works: a project manager starts with new requests, the tech lead with forwarded ones. */
 function inboxTabs(lead: boolean, noManager = false): { id: InboxTab; label: string; stages: RequestStage[] }[] {
-  const pm = { id: 'with_pm' as const, label: lead ? 'With project manager' : 'New', stages: ['with_pm'] as RequestStage[] };
+  const pm = { id: 'with_pm' as const, label: lead ? 'With Product' : 'To review', stages: ['with_pm'] as RequestStage[] };
   const tl = { id: 'with_lead' as const, label: lead ? 'To assign' : 'With tech lead', stages: ['with_lead'] as RequestStage[] };
   // With no project manager, new requests wait for the tech lead, so the project manager tab would always be empty.
   return [...(lead ? noManager ? [tl] : [tl, pm] : [pm, tl]),
+    ...(lead ? [{ id: 'approval' as const, label: 'Department approval', stages: ['waiting_approval'] as RequestStage[] }] : []),
+    { id: 'answered', label: 'Answered', stages: ['answered'] },
     { id: 'active', label: 'In progress', stages: ['assigned', 'in_progress', 'checking'] },
-    { id: 'done', label: 'Done', stages: ['done'] },
+    { id: 'done', label: 'Closed', stages: ['done', 'closed'] },
     { id: 'declined', label: 'Declined', stages: ['declined'] },
     { id: 'all', label: 'All', stages: ALL_STAGES }];
 }
@@ -253,7 +289,7 @@ export function RequestInbox({ data, onOpen, onAct, onOpenItem, busy }: InboxPro
   const query = useSearchParams();
   const lead = leadsWork(data.currentUser);
   const noManager = !!data.noProjectManager;
-  const tabs = inboxTabs(lead, noManager);
+  const tabs = inboxTabs(lead, noManager && !data.techRequests.some(request => request.intake?.queue === 'product'));
   // Older links say status=new. They mean the first tab: what waits for this person.
   const asked = query.get('status');
   const [tab, setTab] = useState<InboxTab>(() => tabs.find(t => t.id === asked)?.id ?? (asked === 'new' ? tabs[0].id : query.get('q') ? 'all' : tabs[0].id));
@@ -290,10 +326,8 @@ export function RequestInbox({ data, onOpen, onAct, onOpenItem, busy }: InboxPro
 
   return <>
     <div className="team-overview-strip approvals-strip">
-      <div><span className="mini-metric-icon"><Inbox /></span><strong>{waiting.length}</strong><span>{lead ? noManager ? waiting.length === 1 ? 'request waits' : 'requests wait' : waiting.length === 1 ? 'forwarded request waits' : 'forwarded requests wait' : waiting.length === 1 ? 'new request waits' : 'new requests wait'} for you</span></div>
-      {lead && noManager
-        ? <div><span className="mini-metric-icon"><Forward /></span><strong>—</strong><span>no project manager yet, so new requests come straight to you</span></div>
-        : <div><span className="mini-metric-icon"><Forward /></span><strong>{otherStage}</strong><span>{lead ? 'with project managers' : 'with the tech lead'}</span></div>}
+      <div><span className="mini-metric-icon"><Inbox /></span><strong>{waiting.length}</strong><span>{waiting.length === 1 ? 'ticket waits' : 'tickets wait'} for {lead ? 'Tech' : 'Product'}</span></div>
+      {<div><span className="mini-metric-icon"><Forward /></span><strong>{otherStage}</strong><span>{lead ? 'with Product' : 'with Tech'}</span></div>}
       <div><span className="mini-metric-icon"><Clock3 /></span><strong>{data.techRequests.filter(r => inTab(r, 'active')).length}</strong><span>with a developer</span></div>
       <div><span className="mini-metric-icon"><Hourglass /></span><strong>{oldest ? oldestDays <= 0 ? 'Today' : plural(oldestDays, 'day') : '—'}</strong><span>{oldest ? 'the oldest one has waited' : 'nothing waits for you'}</span></div>
     </div>
@@ -323,7 +357,7 @@ export function RequestInbox({ data, onOpen, onAct, onOpenItem, busy }: InboxPro
             </TechRequestCard>;
           })}</div>
         : <EmptyState title={filtering ? 'No matches' : reviewing ? 'Nothing waits here' : 'Nothing here yet'}
-            description={filtering ? 'Try another search or team.' : tab === 'with_pm' ? 'When someone from Sales, E-commerce, or another team raises a request, it lands here.' : tab === 'with_lead' ? noManager ? 'New requests from other teams land here.' : 'Requests a project manager forwards land here.' : 'Requests move here as the team works on them.'} />}
+            description={filtering ? 'Try another search or team.' : tab === 'with_pm' ? 'Queries and requests for features, tools, and changes appear here.' : tab === 'with_lead' ? 'Direct Tech tickets and requests handed over from Product appear here.' : 'Tickets appear here as their status changes.'} />}
     </Card>
     {isOrgAdmin(data.currentUser) && <p className="inbox-footnote"><Briefcase size={13} aria-hidden="true" />Create teams, add their members, and choose who can sign in on <Link href={routeFor(data, 'other-teams')}>Other teams</Link>. Give people the project manager role on <Link href={routeFor(data, 'people')}>People</Link>.</p>}
   </>;
@@ -379,15 +413,26 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
     try { await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}?${REQUEST_PARAM}=${encodeURIComponent(request.key)}`); toast.success('Link copied'); }
     catch { toast.error('Could not copy the link.'); }
   }
-  const next = can.edit || can.forward || can.assign || can.decline || can.sendBack || can.change;
+  const next = can.edit || can.forward || can.assign || can.decline || can.sendBack || can.change || can.approve || can.answer || can.respond || can.reroute || can.departmentApproval;
   return <Modal title={request.key} subtitle="Request" onClose={onClose} drawer titleIcon={<Inbox className="drawer-kind-icon" aria-hidden="true" />}
     headerActions={<Button variant="ghost" size="icon-sm" onClick={() => void copyLink()} aria-label={`Copy link to ${request.key}`} title="Copy link"><Link2 /></Button>}>
     <div className="item-drawer-body request-drawer-body">
       <div className="detail-title-row"><h2>{request.title}</h2></div>
-      <div className="detail-status-row"><StageBadge stage={stage} /><PriorityBadge priority={request.priority} /><span className="request-category">{categoryIcons[request.category]}{categoryLabel(request.category)}</span></div>
+      <div className="detail-status-row"><StageBadge stage={stage} />{request.intake?.category !== 'query' && <PriorityBadge priority={request.priority} />}<span className="request-category">{categoryIcons[request.category]}{request.intake ? `${ticketCategories[request.intake.category].label} · ${request.intake.label}` : categoryLabel(request.category)}</span></div>
       {next && <div className="detail-actions">
+        {can.departmentApproval && <>
+          <Button size="sm" disabled={busy} onClick={() => void mutate({ action: 'decideDepartmentApproval', id: request.id, approved: true }, 'Approval recorded. Tech can now review this ticket.')}>Approve for Tech</Button>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('departmentDecline', request)}>Decline approval</Button>
+        </>}
+        {can.approve && <Button size="sm" disabled={busy} onClick={() => onAct('approve', request)}>Record approval</Button>}
+        {can.answer && <Button size="sm" disabled={busy} onClick={() => onAct('answer', request)}>Answer query</Button>}
+        {can.reroute && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('reroute', request)}>Change ticket type</Button>}
+        {can.respond && <>
+          <Button size="sm" disabled={busy} onClick={() => void mutate({ action: 'respondToAnswer', id: request.id, accepted: true }, 'Query closed')}>This answers it</Button>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => void mutate({ action: 'respondToAnswer', id: request.id, accepted: false }, 'Query reopened')}>Not answered</Button>
+        </>}
         {can.assign && <Button size="sm" disabled={busy} onClick={() => onAct('assign', request)}><Check data-icon="inline-start" />Assign to a developer</Button>}
-        {can.forward && !lead && <Button size="sm" disabled={busy} onClick={() => onAct('forward', request)}><Forward data-icon="inline-start" />Forward to the tech lead</Button>}
+        {can.forward && <Button size="sm" disabled={busy} onClick={() => onAct('forward', request)}><Forward data-icon="inline-start" />Forward to the tech lead</Button>}
         {can.edit && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('edit', request)}><Pencil data-icon="inline-start" />Edit</Button>}
         {can.sendBack && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('sendBack', request)}><Undo2 data-icon="inline-start" />Send back</Button>}
         {can.decline && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('decline', request)}><X data-icon="inline-start" />Decline</Button>}
@@ -415,7 +460,7 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
         empty={me.role === 'requester' ? 'Screenshots, documents, or a short screen recording help the tech team. Up to 10 MB each.' : 'Add designs, specs, or screenshots. Up to 10 MB each.'} />
       <RequestConversation data={data} request={request} mutate={mutate} busy={busy} />
     </div>
-    <div className="drawer-footer"><span>Updated {displayDateTime(request.updatedAt)}</span>{lead && request.status === 'new' && !data.noProjectManager && <span>A project manager has not forwarded it yet. You can still assign it.</span>}</div>
+    <div className="drawer-footer"><span>Updated {displayDateTime(request.updatedAt)}</span>{lead && !request.intake && request.status === 'new' && !data.noProjectManager && <span>A project manager has not forwarded it yet. You can still assign it.</span>}</div>
   </Modal>;
 }
 
@@ -495,6 +540,10 @@ function RequestConversation({ data, request, mutate, busy }: { data: DashboardD
 /** Opens the form for a request's next step. Each form closes on success, and the details panel opens again. */
 export function RequestActionForm({ data, kind, request, mutate, busy, onClose }: { data: DashboardData; kind: RequestActionKind; request: TechRequest; mutate: MutationFn; busy: boolean; onClose: () => void }) {
   switch (kind) {
+    case 'approve':
+    case 'answer':
+    case 'reroute':
+    case 'departmentDecline': return <TicketDecisionForm key={kind} data={data} kind={kind} request={request} mutate={mutate} busy={busy} onClose={onClose} />;
     case 'assign': return <AssignRequestForm data={data} request={request} mutate={mutate} busy={busy} onClose={onClose} />;
     case 'decline': return <DeclineTechRequestForm data={data} request={request} mutate={mutate} busy={busy} onClose={onClose} />;
     case 'forward': return <ForwardRequestForm data={data} request={request} mutate={mutate} busy={busy} onClose={onClose} />;
@@ -503,10 +552,43 @@ export function RequestActionForm({ data, kind, request, mutate, busy, onClose }
   }
 }
 
+function TicketDecisionForm({ data, kind, request, mutate, busy, onClose }: { data: DashboardData; kind: 'approve' | 'answer' | 'reroute' | 'departmentDecline'; request: TechRequest; mutate: MutationFn; busy: boolean; onClose: () => void }) {
+  const [smallChange, setSmallChange] = useState(false);
+  const label = kind === 'approve' ? 'Record approval' : kind === 'answer' ? 'Send answer' : kind === 'departmentDecline' ? 'Decline approval' : 'Change ticket type';
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const text = String(fields.get('note')).trim();
+    const ok = kind === 'approve' ? await mutate({ action: 'approveProductRequest', id: request.id, note: text, smallChange, ...(smallChange ? { priority: String(fields.get('priority')) as TechRequest['priority'] } : {}) }, smallChange ? 'Small change sent to Tech' : 'Approval recorded')
+      : kind === 'answer' ? await mutate({ action: 'answerQuery', id: request.id, body: text }, 'Answer sent')
+      : kind === 'departmentDecline' ? await mutate({ action: 'decideDepartmentApproval', id: request.id, approved: false, reason: text }, 'Approval declined')
+      : await mutate({ action: 'rerouteTicket', id: request.id, subtype: String(fields.get('subtype')), reason: text }, 'Ticket moved');
+    if (ok) onClose();
+  }
+  return <Modal title={label} subtitle={request.key} onClose={onClose}>
+    <form className="item-form" onSubmit={submit}>
+      <FieldGroup className="modal-form-body">
+        <RequestContext data={data} request={request} />
+        {kind === 'reroute' && <FormField>New ticket type<FormSelect name="subtype" required defaultValue="">
+          <option value="" disabled>Choose a ticket type</option>
+          {ticketTypes(data.settings).filter(type => type.active && (type.key !== request.intake?.key || type.queue !== request.intake.queue || type.category !== request.intake.category)).map(type => <option key={type.key} value={type.key}>{ticketCategories[type.category].label} · {type.label} · {type.queue === 'product' ? 'Product' : 'Tech'}</option>)}
+        </FormSelect></FormField>}
+        <FormField>{kind === 'approve' ? 'CEO discussion and approval note' : kind === 'answer' ? 'Your answer' : kind === 'departmentDecline' ? 'Reason for declining' : 'Reason for moving this ticket'}
+          <Textarea name="note" minLength={kind === 'answer' ? 1 : 3} maxLength={kind === 'answer' ? 5000 : 2000} required rows={4} />
+          <span className="field-help">{kind === 'approve' ? 'The tech team can read this note.' : 'The requester can read this message.'}</span>
+        </FormField>
+        {kind === 'approve' && request.intake?.key === 'r_change' && <label className="internal-toggle"><Switch checked={smallChange} onCheckedChange={setSmallChange} />Send this small change straight to Tech</label>}
+        {smallChange && <FormField>Priority<FormChoice name="priority" defaultValue="low" options={PRIORITY_OPTIONS} /></FormField>}
+      </FieldGroup>
+      <FormFooter busy={busy} label={smallChange ? 'Approve and send to Tech' : label} onClose={onClose} />
+    </form>
+  </Modal>;
+}
+
 /** A short summary of the request at the top of each decision form. */
 function RequestContext({ data, request }: { data: DashboardData; request: TechRequest }) {
   return <div className="request-context">
-    <p><strong>{categoryLabel(request.category)}{request.tool ? ` · ${request.tool}` : ''}</strong><LinkedText text={request.description} /></p>
+    <p><strong>{request.intake ? `${ticketCategories[request.intake.category].label} · ${request.intake.label}` : categoryLabel(request.category)}{request.tool ? ` · ${request.tool}` : ''}</strong><LinkedText text={request.description} /></p>
     {request.neededBy && <p><strong>Needed by</strong>{displayDate(request.neededBy, { weekday: 'short', year: 'numeric' })}</p>}
     {(request.comments.length > 0 || request.attachmentCount > 0) && <p className="request-context-counts">{[request.comments.length && plural(request.comments.length, 'comment'), request.attachmentCount && plural(request.attachmentCount, 'file')].filter(Boolean).join(' · ')}. Open the request to read them.</p>}
     <p className="sr-only">From {request.requesterName}, {findDepartment(data, request.departmentId)?.name ?? 'their team'}</p>
@@ -528,7 +610,7 @@ function ForwardRequestForm({ data, request, mutate, busy, onClose }: { data: Da
     <form onSubmit={submit} className="item-form">
       <FieldGroup className="modal-form-body">
         <RequestContext data={data} request={request} />
-        <FormField>How urgent is it?<FormChoice name="priority" defaultValue={request.priority} options={PRIORITY_OPTIONS} /><span className="field-help">{requester} chose {request.priority}. Change it if the business need is different.</span></FormField>
+        <FormField>How urgent is it?<FormChoice name="priority" defaultValue={request.priority} options={PRIORITY_OPTIONS} /><span className="field-help">Tech uses this priority to schedule the work.</span></FormField>
         <FormField>Note for the tech lead <span className="optional">optional</span><Textarea name="note" rows={3} maxLength={5000} placeholder="For example, what you agreed with the team, who to ask, or what matters most." /><span className="field-help">Only the tech team sees this note.</span></FormField>
       </FieldGroup>
       <FormFooter busy={busy} onClose={onClose} label="Forward request" />
@@ -581,7 +663,7 @@ function AssignRequestForm({ data, request, mutate, busy, onClose }: { data: Das
     <form onSubmit={submit} className="item-form">
       <FieldGroup className="modal-form-body">
         <RequestContext data={data} request={request} />
-        {request.status === 'new' && !data.noProjectManager && <Alert><Inbox /><AlertDescription>A project manager has not reviewed this request yet. Assigning it now skips that step.</AlertDescription></Alert>}
+        {!request.intake && request.status === 'new' && !data.noProjectManager && <Alert><Inbox /><AlertDescription>A project manager has not reviewed this request yet. Assigning it now skips that step.</AlertDescription></Alert>}
         <FormField>Create as<FormChoice value={type} onValueChange={value => setType(value as WorkItem['type'])} options={[{ value: 'task', label: 'Ticket' }, { value: 'bug', label: 'Bug' }]} />
           <span className="field-help">{type === 'task' ? 'A ticket has an estimate. Its hours count when you approve it.' : 'A bug has a fix-by time from its severity. It earns bug points.'}</span></FormField>
         <FormField>Title<Input name="title" required minLength={3} maxLength={200} defaultValue={request.title} /></FormField>
@@ -628,10 +710,21 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
   const teams = activeDepartments(data);
   // Someone from another team raises requests for their own team only. The tech side may move a request to the right team.
   const ownTeam = teams.find(t => t.id === data.currentUser.departmentId);
-  const pickTeam = staff;
+  const pickTeam = staff && !editing?.intake;
   const noTeam = !pickTeam && !editing && !ownTeam;
   // People in other teams ask for a new tool or a new feature. A project manager can file a request under any kind.
   // An older request keeps its kind as a choice, so editing it never changes the kind by surprise.
+  const [ticketCategory, setTicketCategory] = useState<TicketCategory | null>(null);
+  const [subtype, setSubtype] = useState('');
+  const [toolId, setToolId] = useState('');
+  const [step, setStep] = useState(1);
+  const types = ticketTypes(data.settings).filter(type => type.active);
+  const selected = types.find(type => type.key === subtype);
+  const tools = data.settings.helpdeskTools ?? [];
+  const selectedTool = tools.find(tool => tool.id === toolId);
+  const departmentReview = selected && needsDepartmentReview(selected);
+  const requiresCatalogueTool = departmentReview && tools.some(tool => tool.owningDepartmentId);
+  const awaitsApproval = departmentReview && selectedTool?.owningDepartmentId && selectedTool.owningDepartmentId !== ownTeam?.id;
   const kinds = staff ? requestCategories : requestCategories.filter(c => requesterCategories.includes(c) || c.value === editing?.category);
   const [category, setCategory] = useState<RequestCategory>(editing?.category ?? 'tool');
   const [departmentId, setDepartmentId] = useState(editing?.departmentId ?? ownTeam?.id ?? '');
@@ -646,12 +739,13 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const values: TechRequestInput = {
-      title: String(fields.get('title')).trim(), description: String(fields.get('description')).trim(), category, tool: String(fields.get('tool') ?? '').trim(),
-      priority: String(fields.get('priority')) as TechRequest['priority'], neededBy: neededBy || null, departmentId,
+      title: String(fields.get('title')).trim(), description: String(fields.get('description')).trim(), category: selected ? legacyCategory(selected) : category, tool: String(fields.get('tool') ?? '').trim(),
+      priority: (fields.get('priority') ?? editing?.priority ?? 'low') as TechRequest['priority'], neededBy: neededBy || null, departmentId,
     };
     if (!editing) {
+      if (!selected || step !== 3) return;
       const id = crypto.randomUUID();
-      if (!await mutate({ action: 'createTechRequest', id, ...values }, files.length && live ? 'Request sent. Uploading your files…' : 'Request sent. You can follow it here.')) return;
+      if (!await mutate({ action: 'createTechRequest', id, subtype, ...(selectedTool && selected.key !== 'r_tool' ? { toolId: selectedTool.id } : {}), ...values }, files.length && live ? 'Request sent. Uploading your files…' : 'Request sent. You can follow it here.')) return;
       if (files.length && live) {
         setUploading(true);
         const attached = await uploadFiles({ requestId: id }, files);
@@ -675,32 +769,59 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
     if (await mutate(staff ? { action: 'editTechRequest', id: editing.id, patch } : { action: 'updateTechRequest', id: editing.id, patch }, staff ? `Request updated. ${requester} sees the change in its history.` : 'Request updated')) onClose();
   }
   const subtitle = staff ? `${editing!.key} · from ${editing!.requesterName}. Correct it before it goes to a developer. The change shows in its history.`
-    : editing ? `${editing.key} · You can change it until a project manager forwards it. After that, add a comment.`
-    : 'Tell the tech team what your team needs. A project manager reviews it, the tech lead assigns it, and you follow it here.';
-  return <Modal title={editing ? 'Edit request' : 'Raise a request'} subtitle={subtitle} onClose={onClose}>
+    : editing ? `${editing.key} · You can change the details while the ticket is in its first queue and still awaiting review.`
+    : 'Choose a category and type, then add the details.';
+  return <Modal title={editing ? 'Edit ticket' : 'Raise a ticket'} subtitle={subtitle} onClose={onClose}>
     <form onSubmit={submit} className="item-form">
       <FieldGroup className="modal-form-body">
         {noTeam && <Alert variant="destructive"><Briefcase /><AlertTitle>You are not in a team yet</AlertTitle><AlertDescription>An admin adds you to your team, such as Sales. Then you can raise requests for it here.</AlertDescription></Alert>}
-        <FormField className="title-label">What do you need?<Input className="task-title-input" name="title" required minLength={3} maxLength={200} defaultValue={editing?.title} placeholder="e.g. A shared inbox for customer WhatsApp messages" autoComplete="off" /></FormField>
-        <FormField>What kind of request is it?
+        {!editing && step === 1 && <FieldGroup>
+          <h3>What is it?</h3>
+          {Object.entries(ticketCategories).filter(([key]) => types.some(type => type.category === key)).map(([key, info]) =>
+            <Button key={key} type="button" variant="outline" className="h-auto justify-start whitespace-normal p-3 text-left" onClick={() => {
+              if (ticketCategory !== key) setSubtype('');
+              setTicketCategory(key as TicketCategory); setStep(2);
+            }}><span><strong className="block">{info.prompt}</strong><span className="block font-normal">{info.help}</span></span></Button>)}
+        </FieldGroup>}
+        {!editing && step === 2 && <FieldGroup>
+          <h3>What kind?</h3>
+          {types.filter(type => type.category === ticketCategory).map(type =>
+            <Button key={type.key} type="button" variant="outline" className="h-auto justify-start whitespace-normal p-3 text-left" onClick={() => {
+              setSubtype(type.key); setStep(3);
+            }}><span><strong className="block">{type.label}</strong><span className="block font-normal">{type.help}</span></span></Button>)}
+        </FieldGroup>}
+        <fieldset hidden={!editing && step !== 3} disabled={!editing && step !== 3}>
+        <FieldGroup>
+        <FormField className="title-label">Title<Input className="task-title-input" name="title" required minLength={3} maxLength={200} defaultValue={editing?.title} placeholder="e.g. A shared inbox for customer WhatsApp messages" autoComplete="off" /></FormField>
+        {selected && <p className="field-help" role="status">Goes to {selected.queue === 'product' ? 'Product' : 'Tech'} · {selected.label}{awaitsApproval ? ' · Department approval first' : ''}</p>}
+        {editing && !editing.intake && <FormField>What kind of request is it?
           <ToggleGroup type="single" variant="outline" value={category} onValueChange={value => { if (value) setCategory(value as RequestCategory); }} className="category-choice" aria-label="Kind of request">
             {kinds.map(c => <ToggleGroupItem key={c.value} value={c.value}>{categoryIcons[c.value]}{c.label}</ToggleGroupItem>)}
           </ToggleGroup>
-          <span className="field-help">{kinds.find(c => c.value === category)?.hint}</span></FormField>
-        <FormField>Which tool or system is it about? <span className="optional">optional</span><Input name="tool" maxLength={120} defaultValue={editing?.tool} placeholder="e.g. Shopify, the CRM, the website, Google Sheets" autoComplete="off" /></FormField>
-        <FormField>Details<Textarea name="description" required minLength={10} maxLength={20000} rows={5} defaultValue={editing?.description} placeholder={category === 'problem' ? 'What went wrong, where, and since when? Attach a screenshot or a short screen recording.' : category === 'tool' ? 'What should the tool do, who will use it, and how do you work today? Name any tool you already like.' : 'What should happen, and why does your team need it? Add links to examples, sheets, or designs.'} /></FormField>
+          <span className="field-help">{kinds.find(c => c.value === category)?.hint}</span></FormField>}
+        {!editing && selected?.key !== 'r_tool' && tools.length > 0 && <FormField>Tool or source
+          <FormSelect required={requiresCatalogueTool} value={toolId} onValueChange={setToolId}>
+            <option value="" disabled={requiresCatalogueTool}>{requiresCatalogueTool ? 'Choose a tool' : 'Other or no tool'}</option>
+            {tools.map(tool => <option key={tool.id} value={tool.id}>{tool.name}</option>)}
+          </FormSelect>
+        </FormField>}
+        {(editing || selected?.key !== 'r_tool' && !requiresCatalogueTool && !selectedTool) && <FormField>Which tool or system is it about? {selected?.category !== 'complaint' && <span className="optional">optional</span>}<Input name="tool" readOnly={!!editing?.toolId} required={selected?.category === 'complaint'} maxLength={120} defaultValue={editing?.tool} placeholder="e.g. Shopify, the CRM, the website, Google Sheets" autoComplete="off" /></FormField>}
+        <FormField>{selected?.category === 'query' ? 'Your question' : 'Details'}<Textarea name="description" required minLength={10} maxLength={20000} rows={5} defaultValue={editing?.description} placeholder={selected?.category === 'query' ? 'What do you want to know?' : selected?.category === 'complaint' || category === 'problem' ? 'What went wrong, where, and since when? Attach a screenshot or a short screen recording.' : category === 'tool' ? 'What should the tool do, who will use it, and how do you work today? Name any tool you already like.' : 'What should happen, and why does your team need it? Add links to examples, sheets, or designs.'} /></FormField>
         <FieldGroup className="form-grid">
           {pickTeam
             ? <FormField>Team<FormSelect required value={departmentId} onValueChange={setDepartmentId}><option value="" disabled>Choose the team</option>{teamChoices.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</FormSelect></FormField>
             : <div className="request-team-fact"><span>For</span>{departmentId ? <TeamTag data={data} id={departmentId} /> : <em>No team yet</em>}</div>}
           <FormField>Needed by <span className="optional">optional</span><FormDate value={neededBy} min={day} onValueChange={setNeededBy} placeholder="No date" /></FormField>
         </FieldGroup>
-        <FormField>How urgent is it?<FormChoice name="priority" defaultValue={editing?.priority ?? 'medium'} options={PRIORITY_OPTIONS} /><span className="field-help">Choose Urgent only when work is stopped today.</span></FormField>
+        {(selected?.category === 'complaint' || editing?.intake?.category === 'complaint' || (editing && !editing.intake)) && <FormField>How urgent is it?<FormChoice name="priority" defaultValue={editing?.priority ?? 'medium'} options={PRIORITY_OPTIONS} /><span className="field-help">Urgent means work or sales stopped right now.</span></FormField>}
         {!editing && <FormField>Files <span className="optional">optional</span>
           {live ? <FilePicker files={files} onChange={setFiles} disabled={busy || uploading} /> : <span className="field-help">Attach files in your live workspace.</span>}</FormField>}
         {editing && <p className="form-help">To add or remove files, open the request and use Files.</p>}
+        </FieldGroup>
+        </fieldset>
+        {!editing && step > 1 && <Button type="button" variant="ghost" className="self-start" onClick={() => setStep(step - 1)}>Back</Button>}
       </FieldGroup>
-      <FormFooter busy={busy || uploading} disabled={!departmentId || noTeam} onClose={onClose} label={uploading ? 'Uploading files…' : editing ? 'Save changes' : files.length ? `Send request with ${plural(files.length, 'file')}` : 'Send request'} />
+      {(editing || step === 3) && <FormFooter busy={busy || uploading} disabled={!departmentId || noTeam || !!requiresCatalogueTool && !selectedTool} onClose={onClose} label={uploading ? 'Uploading files…' : editing ? 'Save changes' : files.length ? `Send request with ${plural(files.length, 'file')}` : 'Send ticket'} />}
     </form>
   </Modal>;
 }

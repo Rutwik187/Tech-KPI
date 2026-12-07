@@ -197,7 +197,7 @@ describe('requests from other teams', () => {
     const fresh = view.techRequests.find(r => r.status === 'new')!;
     expect(requestPermissions(view, fresh)).toMatchObject({ forward: true, decline: true, edit: true, assign: false, sendBack: false });
     expect(requestPermissions(view, forwarded)).toMatchObject({ forward: false, decline: false, edit: false, assign: false });
-    expect(roleLabel(data, view.currentUser)).toBe('Project manager');
+    expect(roleLabel(data, view.currentUser)).toBe('Product manager');
   });
 
   it('keeps tech-side comments from requesters, and lets people remove only their own comments', () => {

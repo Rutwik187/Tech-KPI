@@ -947,7 +947,7 @@ a.attachment-name:hover { text-decoration:underline; text-underline-offset:2px; 
 .tech-request-details a,.request-context a { color:var(--primary); text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
 .details-toggle { height:auto; padding:0; font-size:12px; }
 .request-progress { display:flex; flex-direction:column; gap:7px; padding:10px 12px; border-radius:8px; background:var(--muted); }
-.request-steps { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); margin:0; padding:0; list-style:none; }
+.request-steps { display:grid; grid-template-columns:repeat(var(--request-step-count, 5),minmax(0,1fr)); margin:0; padding:0; list-style:none; }
 /* Each step is a dot with its label under it. A line joins each dot to the one before it. */
 .request-steps li { position:relative; display:flex; flex-direction:column; align-items:center; gap:4px; min-width:0; font-size:11px; color:var(--muted-foreground); text-align:center; }
 .request-steps li::before { content:""; position:absolute; top:7px; left:calc(-50% + 11px); right:calc(50% + 11px); height:2px; border-radius:2px; background:color-mix(in oklab, var(--muted-foreground) 25%, transparent); }

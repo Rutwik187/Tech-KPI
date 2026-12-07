@@ -12,7 +12,7 @@ type Person = { id: string; name: string; email: string };
  * and never sent for a change that did not happen.
  */
 export type NotifyEvent =
-  | { kind: "request.created"; requestId: string }
+  | { kind: "request.created" | "request.department_approved"; requestId: string }
   | { kind: "request.forwarded"; requestId: string; note?: string }
   | { kind: "request.returned"; requestId: string; reason: string }
   | { kind: "request.assigned"; requestId: string; note?: string }
@@ -63,14 +63,14 @@ export function compose(input: { workspace?: string; footer?: string; subject: s
   const facts = (input.facts ?? []).filter(([, value]) => value);
   const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2430">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;border:1px solid #e3e6eb">
-<tr><td style="padding:24px 28px 8px;font-size:13px;color:#6b7280;letter-spacing:.02em">Urban Gabru · ${escape(input.workspace ?? "Tech requests")}</td></tr>
+<tr><td style="padding:24px 28px 8px;font-size:13px;color:#6b7280;letter-spacing:.02em">Urban Gabru · ${escape(input.workspace ?? "UG Helpdesk")}</td></tr>
 <tr><td style="padding:0 28px;font-size:19px;font-weight:600;line-height:1.35">${escape(input.heading)}</td></tr>
 ${paragraphs.map((paragraph) => `<tr><td style="padding:10px 28px 0;font-size:14.5px;line-height:1.6">${escape(paragraph)}</td></tr>`).join("\n")}
 ${facts.length ? `<tr><td style="padding:14px 28px 0"><table role="presentation" cellpadding="0" cellspacing="0" style="font-size:13.5px;line-height:1.6">${facts.map(([label, value]) => `<tr><td style="padding:2px 16px 2px 0;color:#6b7280;white-space:nowrap;vertical-align:top">${escape(label)}</td><td style="padding:2px 0">${escape(value)}</td></tr>`).join("")}</table></td></tr>` : ""}
 ${input.quote ? `<tr><td style="padding:14px 28px 0">${input.quoteLabel ? `<div style="font-size:12.5px;color:#6b7280;margin-bottom:4px">${escape(input.quoteLabel)}</div>` : ""}<div style="padding:10px 14px;border-left:3px solid #3b5bdb;background:#f6f7fb;border-radius:0 8px 8px 0;font-size:14px;line-height:1.6;white-space:pre-wrap">${escape(input.quote)}</div></td></tr>` : ""}
 <tr><td style="padding:20px 28px 26px"><a href="${escape(url)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#3b5bdb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600">${escape(input.button.label)}</a></td></tr>
 </table>
-<p style="max-width:560px;margin:14px auto 0;font-size:12px;color:#8a8f98;line-height:1.5">${escape(input.footer ?? "You get this because you work with requests in the Urban Gabru tech workspace. Turn these emails off on My account.")}</p>
+<p style="max-width:560px;margin:14px auto 0;font-size:12px;color:#8a8f98;line-height:1.5">${escape(input.footer ?? "You get this because you work with requests in the UG Helpdesk. Turn these emails off on My account.")}</p>
 </body></html>`;
   const text = [input.heading, "", paragraphs.join("\n\n"), ...facts.map(([label, value]) => `${label}: ${value}`), ...(input.quote ? ["", `${input.quoteLabel ?? ""}`.trim(), input.quote] : []), "", `${input.button.label}: ${url}`].join("\n");
   return { subject: input.subject, html, text };
@@ -92,14 +92,39 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
   const key = `REQ-${String(request.sequence).padStart(3, "0")}`;
   const team = row.team ?? "their team";
   const link = { path: `/requests?request=${key}` };
-  const tag = `[${key}]`;
+  const tag = `[UG Helpdesk] ${key}`;
   const facts: [string, string][] = [["Request", `${key} · ${request.title}`], ["Team", team], ["Asked by", row.requesterName]];
   const requester = () => person(tx, request.requesterId);
   // `receipt` is for the person who took the step, such as the confirmation after raising a request.
   const letters: { to: Person[]; mail: ReturnType<typeof compose>; receipt?: boolean }[] = [];
 
   switch (event.kind) {
+    case "request.department_approved": {
+      const mail = compose({ subject: `${tag} Department approval recorded`, heading: "The department approved this ticket",
+        intro: "Tech can now review this ticket.", facts, button: { label: "Open ticket", ...link } });
+      letters.push({ to: [...await requester(), ...await person(tx, request.queueOwnerId)], mail });
+      break;
+    }
     case "request.created": {
+      if (request.intake) {
+        const destination = request.intake.queue === "product" ? "Product" : "Tech";
+        const pending = request.approvalDepartmentId && !request.departmentApprovedAt;
+        const owners = pending ? await tx.select({ id: user.id, name: user.name, email: user.email }).from(user)
+          .innerJoin(memberProfiles, eq(user.id, memberProfiles.userId))
+          .where(and(eq(memberProfiles.departmentId, request.approvalDepartmentId!), eq(memberProfiles.isTeamLead, true),
+            eq(memberProfiles.isActive, true), eq(user.role, "requester"), sql`${user.banned} IS NOT TRUE`, sql`${memberProfiles.emailNotifications} IS NOT FALSE`))
+          : await person(tx, request.queueOwnerId);
+        letters.push({ to: owners, mail: compose({
+          subject: `${tag} New ${request.intake.category}: ${request.title}`, heading: pending ? "Ticket needs your department’s approval" : `New ticket for ${destination}`,
+          intro: `${row.requesterName} from ${team} sent this ticket to ${destination}.`, facts, quote: request.description,
+          button: { label: "Open ticket", ...link },
+        }) });
+        letters.push({ to: await requester(), mail: compose({
+          subject: `${tag} Ticket received`, heading: "Ticket received",
+          intro: pending ? "The department that owns the tool or data will review this ticket first." : `You can follow this ticket while ${destination} reviews it.`, facts, button: { label: "Follow ticket", ...link },
+        }), receipt: true });
+        break;
+      }
       // With no project manager, new requests wait for the tech lead, so the email asks them to assign it.
       const managed = await anyProjectManager(tx);
       letters.push({ to: managed ? await projectManagers(tx) : await techLeads(tx), mail: compose({ subject: `${tag} New request from ${row.requesterName} (${team}): ${request.title}`, heading: managed ? "A new request needs review" : "A new request is ready to assign",
@@ -112,7 +137,7 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
       break;
     }
     case "request.forwarded": {
-      letters.push({ to: await techLeads(tx), mail: compose({ subject: `${tag} Forwarded to you: ${request.title}`, heading: "A request is ready to assign",
+      letters.push({ to: request.intake ? await person(tx, request.queueOwnerId) : await techLeads(tx), mail: compose({ subject: `${tag} Forwarded to you: ${request.title}`, heading: "A request is ready to assign",
         intro: `${actor.name} reviewed this request from ${team} and forwarded it to you. Assign it to a developer, or decline it with a reason.`,
         facts: [...facts, ["Urgency", request.priority]], quote: event.note || request.description, quoteLabel: event.note ? `Note from ${first(actor.name)}` : "Details", button: { label: "Assign the request", ...link } }) });
       letters.push({ to: await requester(), mail: compose({ subject: `${tag} Your request is with the tech lead`, heading: "Your request moved forward",
@@ -144,7 +169,8 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
       const fromRequester = actor.id === request.requesterId || memberRole(actor.role) === "requester";
       // A requester's comment goes to whoever has the request now. The tech side's public comment goes to the requester.
       // A note only the tech team sees goes to whoever has the request on the tech side.
-      const holders = request.status === "new" ? await projectManagers(tx) : request.status === "forwarded" ? await techLeads(tx)
+      const holders = request.intake && !request.itemId ? await person(tx, request.queueOwnerId)
+        : request.status === "new" ? await projectManagers(tx) : request.status === "forwarded" ? await techLeads(tx)
         : request.itemId ? await person(tx, (await tx.select({ id: workItems.assigneeId }).from(workItems).where(eq(workItems.id, request.itemId)))[0]?.id) : [];
       const to = comment.internal || fromRequester ? holders : await requester();
       letters.push({ to, mail: compose({ subject: `${tag} ${actor.name} commented: ${request.title}`, heading: `${actor.name} wrote on ${key}`,

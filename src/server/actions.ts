@@ -16,6 +16,7 @@ import type { DataAction } from "./validation";
 import { DEFAULT_SETTINGS } from "./default-settings";
 import { creditedAt, dateKey, dueDateAfterHours, isWorkingDay, shiftDate, workingHoursBetween, type WorkCalendar } from "@/lib/kpi/calendar";
 import { linkMicrosoftAccount } from "./microsoft-accounts";
+import { legacyCategory, legacyTicketTypes, needsDepartmentReview, ticketTypes, type TicketQueue } from "@/lib/helpdesk";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -290,18 +291,44 @@ async function assertDepartmentNameFree(tx: Tx, name: string, exceptId?: string)
 async function assertNeededBy(tx: Tx, neededBy: string | null | undefined) {
   if (neededBy && neededBy < dateKey(new Date(), (await workCalendar(tx)).timezone)) throw new AppError("Pick today or a later date for when you need it.");
 }
-/**
- * The stages in which each person may act on a request. A project manager acts while it is new. The tech lead acts while it
- * is new or forwarded, so a request never waits on a project manager who is away or not yet added.
- */
+/** Open stages a role can act on, subject to the ticket’s queue and approvals. */
 function openStages(actor: Member): TechRequestStatus[] {
   return can(actor, "requests.assign") ? ["new", "forwarded"] : ["new"];
 }
+async function helpdeskSettings(tx: Tx) {
+  const [saved] = await tx.select({ value: settings.value }).from(settings).where(eq(settings.id, 1));
+  return saved?.value ?? DEFAULT_SETTINGS;
+}
+
+function activeTicketType(config: typeof DEFAULT_SETTINGS, key?: string) {
+  const type = ticketTypes(config).find((type) => type.key === key && type.active);
+  if (!type) throw new AppError("Choose an active ticket type.");
+  return type;
+}
+
+async function queueOwner(tx: Tx, queue: TicketQueue) {
+  const role = queue === "product" ? "project_manager" : "tech_lead";
+  const [owner] = await tx.select({ id: user.id }).from(user).leftJoin(memberProfiles, eq(memberProfiles.userId, user.id))
+    .where(and(eq(user.role, role), sql`${user.banned} IS NOT TRUE`, sql`${memberProfiles.isActive} IS NOT FALSE`))
+    .orderBy(user.id).limit(1);
+  return owner?.id ?? null;
+}
+
+function requireQueueAccess(actor: Member, request: typeof techRequests.$inferSelect) {
+  if (!request.intake || isOrgAdmin(actor)) return;
+  const queue = request.status === "forwarded" ? "tech" : request.intake.queue;
+  if (actor.role !== (queue === "product" ? "project_manager" : "tech_lead") || (request.queueOwnerId && request.queueOwnerId !== actor.id)) {
+    throw new AppError("This ticket belongs to another queue owner.", 403);
+  }
+}
+
 const STAGE_MESSAGES: Record<TechRequestStatus, string> = {
-  new: "This request is still with a project manager.",
-  forwarded: "A project manager already forwarded this request to the tech lead. Add a comment instead.",
+  new: "This ticket is still in its first queue.",
+  forwarded: "This ticket is already with Tech. Add a comment instead.",
   assigned: "This request is already assigned to a developer. Add a comment instead.",
   declined: "This request was declined. Add a comment instead.",
+  answered: "This query has already been answered.",
+  closed: "This query is closed.",
 };
 /** A request locked for a change, in one of the given stages. With `requesterId`, only that person's own request. */
 async function openTechRequest(tx: Tx, id: string, stages: TechRequestStatus[], requesterId?: string) {
@@ -433,8 +460,16 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         break;
       }
       case "createTechRequest": {
-        // People in other teams ask for a new tool or a new feature. The tech side can file a request under another kind later.
-        if (!REQUESTER_KINDS.includes(action.category)) throw new AppError("Choose New tool or New feature.");
+        const legacyKind = action.category && REQUESTER_KINDS.includes(action.category) ? legacyTicketTypes[action.category] : undefined;
+        const config = await helpdeskSettings(tx);
+        const intake = activeTicketType(config, action.subtype ?? legacyKind);
+        const tool = config.helpdeskTools?.find(tool => tool.id === action.toolId);
+        if (action.toolId && !tool) throw new AppError("Choose a tool from the current catalogue.");
+        if (needsDepartmentReview(intake) && !tool && config.helpdeskTools?.some(tool => tool.owningDepartmentId)) {
+          throw new AppError("Choose a tool or source from the catalogue so we can check who owns it.");
+        }
+        const priority = intake.category === "complaint" ? action.priority : "low";
+        if (intake.category === "complaint" && !action.tool && !tool) throw new AppError("Enter the tool or system where the problem happened.");
         // People raise requests for the team an admin put them in. Someone without a team waits until an admin sets it,
         // so nobody can choose a team and then read its requests.
         const [profile] = await tx.select({ departmentId: memberProfiles.departmentId }).from(memberProfiles).where(eq(memberProfiles.userId, actor.id));
@@ -452,9 +487,12 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }
         const [request] = await tx.insert(techRequests).values({
           ...(action.id ? { id: action.id } : {}), requesterId: actor.id, departmentId, title: action.title, description: action.description,
-          category: action.category, tool: action.tool ?? "", priority: action.priority, neededBy: action.neededBy,
+          category: legacyCategory(intake), intake, queueOwnerId: await queueOwner(tx, intake.queue),
+          tool: tool?.name ?? action.tool ?? "", toolId: tool?.id,
+          approvalDepartmentId: needsDepartmentReview(intake) && tool?.owningDepartmentId !== departmentId ? tool?.owningDepartmentId ?? null : null,
+          priority, neededBy: action.neededBy,
         }).returning();
-        await audit(tx, actor, request.id, "tech_request.created", { departmentId: request.departmentId, category: request.category, priority: request.priority, neededBy: request.neededBy });
+        await audit(tx, actor, request.id, "tech_request.created", { departmentId: request.departmentId, category: request.category, priority: request.priority, neededBy: request.neededBy, subtype: intake.key, queue: intake.queue });
         await tell({ kind: "request.created", requestId: request.id });
         break;
       }
@@ -463,7 +501,16 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         // A requester changes their own request while a project manager has it. The tech side corrects it until it is assigned.
         const own = action.action === "updateTechRequest";
         const request = await openTechRequest(tx, action.id, own ? ["new"] : openStages(actor), own ? actor.id : undefined);
+        if (!own) requireQueueAccess(actor, request);
         const patch = action.patch;
+        if (request.intake) {
+          if (patch.departmentId && patch.departmentId !== request.departmentId) throw new AppError("A helpdesk ticket stays with the team that raised it.");
+          if (request.toolId && patch.tool !== undefined && patch.tool !== request.tool) throw new AppError("The catalogue tool is fixed for this ticket.");
+          if (patch.category && patch.category !== request.category) throw new AppError("Use Change ticket type to move this ticket.");
+          if (own && request.intake.category !== "complaint" && patch.priority && patch.priority !== request.priority) throw new AppError("The queue owner sets ticket priority.");
+          if (own && (request.productApprovedAt || request.departmentApprovedAt)) throw new AppError("This ticket was already approved. Add a comment instead.", 409);
+          if (request.intake.category === "complaint" && patch.tool === "") throw new AppError("Enter the tool or system where the problem happened.");
+        }
         if (own && patch.category && patch.category !== request.category && !REQUESTER_KINDS.includes(patch.category)) throw new AppError("Choose New tool or New feature.");
         // A requester's request stays with their team. A project manager or the tech lead may move it to the right team.
         if (own && patch.departmentId && patch.departmentId !== request.departmentId) throw new AppError("You raise requests for your own team only.");
@@ -477,17 +524,106 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
       }
       case "withdrawTechRequest": {
         const request = await openTechRequest(tx, action.id, ["new"], actor.id);
+        if (request.productApprovedAt || request.departmentApprovedAt) throw new AppError("This ticket was already approved. Add a comment instead.", 409);
         const files = await tx.select({ objectKey: attachments.objectKey }).from(attachments).where(eq(attachments.requestId, request.id));
         removedObjects.push(...files.map((file) => file.objectKey));
         await tx.delete(techRequests).where(eq(techRequests.id, request.id));
         await audit(tx, actor, request.id, "tech_request.withdrawn", { title: request.title });
         break;
       }
+      case "approveProductRequest": {
+        const request = await openTechRequest(tx, action.id, ["new"]);
+        requireQueueAccess(actor, request);
+        if (request.intake?.queue !== "product" || request.intake.category !== "request" || request.productApprovedAt) {
+          throw new AppError("This ticket is not waiting for Product approval.", 409);
+        }
+        if (action.smallChange && (request.intake.key !== "r_change" || !action.priority)) {
+          throw new AppError("Choose a priority to send a small change to Tech.");
+        }
+        const now = new Date();
+        await tx.update(techRequests).set({ productApprovedAt: now, updatedAt: now, ...(action.smallChange ? {
+          status: "forwarded", forwardedById: actor.id, forwardedAt: now, queueOwnerId: await queueOwner(tx, "tech"), priority: action.priority,
+        } : {}) }).where(eq(techRequests.id, request.id));
+        await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.note, internal: true });
+        await audit(tx, actor, request.id, "tech_request.product_approved", { smallChange: !!action.smallChange });
+        if (action.smallChange) await tell({ kind: "request.forwarded", requestId: request.id });
+        break;
+      }
+      case "decideDepartmentApproval": {
+        const request = await openTechRequest(tx, action.id, ["new"]);
+        if (!request.approvalDepartmentId || (!isOrgAdmin(actor) && !(actor.isTeamLead && actor.departmentId === request.approvalDepartmentId))) {
+          throw new AppError("Only the team lead of the owning department can review this ticket.", 403);
+        }
+        if (request.departmentApprovedAt) throw new AppError("This ticket was already approved.", 409);
+        const now = new Date();
+        if (action.approved) {
+          await tx.update(techRequests).set({ departmentApprovedAt: now, updatedAt: now }).where(eq(techRequests.id, request.id));
+          await audit(tx, actor, request.id, "tech_request.department_approved", {});
+          await tell({ kind: "request.department_approved", requestId: request.id });
+        } else {
+          requireReason(action.reason);
+          const reason = action.reason!;
+          await tx.update(techRequests).set({ status: "declined", reviewedById: actor.id, reviewedAt: now, reviewNote: reason, updatedAt: now }).where(eq(techRequests.id, request.id));
+          await audit(tx, actor, request.id, "tech_request.declined", { by: actor.role }, reason);
+          await tell({ kind: "request.declined", requestId: request.id, reason });
+        }
+        break;
+      }
+      case "answerQuery": {
+        const request = await openTechRequest(tx, action.id, ["new"]);
+        requireQueueAccess(actor, request);
+        if (request.intake?.category !== "query") throw new AppError("Only queries can be answered.", 409);
+        const [comment] = await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.body, internal: false }).returning();
+        await tx.update(techRequests).set({ status: "answered", updatedAt: new Date() }).where(eq(techRequests.id, request.id));
+        await audit(tx, actor, request.id, "tech_request.answered", {});
+        await tell({ kind: "request.commented", requestId: request.id, commentId: comment.id });
+        break;
+      }
+      case "respondToAnswer": {
+        const request = await openTechRequest(tx, action.id, ["answered"], actor.id);
+        await tx.update(techRequests).set({ status: action.accepted ? "closed" : "new", updatedAt: new Date() }).where(eq(techRequests.id, request.id));
+        await audit(tx, actor, request.id, action.accepted ? "tech_request.closed" : "tech_request.reopened", {});
+        if (!action.accepted) await tell({ kind: "request.created", requestId: request.id });
+        break;
+      }
+      case "rerouteTicket": {
+        const request = await openTechRequest(tx, action.id, ["new", "forwarded"]);
+        requireQueueAccess(actor, request);
+        const config = await helpdeskSettings(tx);
+        const intake = activeTicketType(config, action.subtype);
+        const tool = config.helpdeskTools?.find(tool => tool.id === request.toolId);
+        if (needsDepartmentReview(intake) && !tool && config.helpdeskTools?.some(tool => tool.owningDepartmentId)) {
+          throw new AppError("A catalogue tool is required for this ticket type.");
+        }
+        if (request.intake?.key === intake.key && request.intake?.queue === intake.queue && request.intake?.category === intake.category) break;
+        await tx.update(techRequests).set({
+          intake, category: legacyCategory(intake), queueOwnerId: await queueOwner(tx, intake.queue), status: "new",
+          forwardedAt: null, forwardedById: null, productApprovedAt: null, plan: null, planShared: null,
+          approvalDepartmentId: needsDepartmentReview(intake) && tool?.owningDepartmentId !== request.departmentId ? tool?.owningDepartmentId ?? null : null,
+          departmentApprovedAt: null, priority: intake.category === "complaint" ? request.priority : "low", updatedAt: new Date(),
+        }).where(eq(techRequests.id, request.id));
+        const [comment] = await tx.insert(requestComments).values({
+          requestId: request.id, authorId: actor.id, body: `Moved to ${intake.label}. ${action.reason}`, internal: false,
+        }).returning();
+        await audit(tx, actor, request.id, "tech_request.rerouted", { from: request.intake?.key ?? request.category, to: intake.key }, action.reason);
+        await tell({ kind: "request.created", requestId: request.id });
+        await tell({ kind: "request.commented", requestId: request.id, commentId: comment.id });
+        break;
+      }
       case "forwardTechRequest": {
         const request = await openTechRequest(tx, action.id, ["new"]);
+        requireQueueAccess(actor, request);
+        if (request.intake) {
+          if (request.intake.queue !== "product" || request.intake.category === "query") {
+            throw new AppError("Change the ticket type to move this ticket to another queue.", 409);
+          }
+          if (request.intake.category === "request" && (!request.productApprovedAt || !request.planShared?.confirmedAt)) {
+            throw new AppError("Record Product approval and get the requester to confirm the plan before sending this ticket to Tech.", 409);
+          }
+        }
         const now = new Date();
         const priority = action.priority && action.priority !== request.priority ? { priority: action.priority } : {};
-        await tx.update(techRequests).set({ status: "forwarded", forwardedById: actor.id, forwardedAt: now, updatedAt: now, ...priority }).where(eq(techRequests.id, request.id));
+        await tx.update(techRequests).set({ status: "forwarded", forwardedById: actor.id, forwardedAt: now, updatedAt: now, ...(request.intake ? { queueOwnerId: await queueOwner(tx, "tech") } : {}), ...priority }).where(eq(techRequests.id, request.id));
         // A note for the tech lead stays on the tech side.
         const note = action.note?.trim();
         if (note) await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: note, internal: true });
@@ -497,8 +633,9 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
       }
       case "returnTechRequest": {
         const request = await openTechRequest(tx, action.id, ["forwarded"]);
+        requireQueueAccess(actor, request);
         const now = new Date();
-        await tx.update(techRequests).set({ status: "new", forwardedById: null, forwardedAt: null, updatedAt: now }).where(eq(techRequests.id, request.id));
+        await tx.update(techRequests).set({ status: "new", forwardedById: null, forwardedAt: null, updatedAt: now, ...(request.intake ? { queueOwnerId: await queueOwner(tx, "product") } : {}) }).where(eq(techRequests.id, request.id));
         await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.reason, internal: true });
         await audit(tx, actor, request.id, "tech_request.returned", { forwardedById: request.forwardedById }, action.reason);
         await tell({ kind: "request.returned", requestId: request.id, reason: action.reason });
@@ -506,6 +643,14 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
       }
       case "assignTechRequest": {
         const request = await openTechRequest(tx, action.id, ["new", "forwarded"]);
+        requireQueueAccess(actor, request);
+        if (request.approvalDepartmentId && !request.departmentApprovedAt) {
+          throw new AppError("The department that owns this tool must approve the ticket before assignment.", 409);
+        }
+        if (request.intake?.category === "query") throw new AppError("Answer the query or change its ticket type.", 409);
+        if (request.intake?.queue === "product" && request.status !== "forwarded") {
+          throw new AppError("This ticket needs to reach the Tech queue before assignment.", 409);
+        }
         const ticket = action.type === "task";
         // The request's details become the work's description. The link back shows who asked and for which team.
         const item = await insertItem(tx, actor, {
@@ -515,12 +660,14 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }, { techRequestId: request.id });
         const now = new Date();
         await tx.update(techRequests).set({ status: "assigned", itemId: item.id, reviewedById: actor.id, reviewedAt: now, reviewNote: action.note?.trim() || null, updatedAt: now }).where(eq(techRequests.id, request.id));
-        await audit(tx, actor, request.id, "tech_request.assigned", { itemId: item.id, type: item.type, assigneeId: item.assigneeId, skippedReview: request.status === "new" }, action.note);
+        await audit(tx, actor, request.id, "tech_request.assigned", { itemId: item.id, type: item.type, assigneeId: item.assigneeId, skippedReview: !request.intake && request.status === "new" }, action.note);
         await tell({ kind: "request.assigned", requestId: request.id, note: action.note?.trim() || undefined });
         break;
       }
       case "declineTechRequest": {
         const request = await openTechRequest(tx, action.id, openStages(actor));
+        requireQueueAccess(actor, request);
+        if (request.intake?.category === "query") throw new AppError("Answer the query or change its ticket type.", 409);
         const now = new Date();
         await tx.update(techRequests).set({ status: "declined", reviewedById: actor.id, reviewedAt: now, reviewNote: action.reason, updatedAt: now }).where(eq(techRequests.id, request.id));
         await audit(tx, actor, request.id, "tech_request.declined", { by: actor.role }, action.reason);
@@ -544,6 +691,12 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         const [request] = await tx.select().from(techRequests).where(eq(techRequests.id, action.id)).for("update");
         if (!request) throw new AppError("This request was not found.", 404);
         if (request.status === "declined") throw new AppError("This request was declined. Add a comment instead.", 409);
+        if (request.intake) {
+          requireQueueAccess(actor, request);
+          if (request.intake.queue !== "product" || request.intake.category !== "request" || !request.productApprovedAt || request.status !== "new") {
+            throw new AppError("The plan is available after Product approval and before handoff to Tech.", 409);
+          }
+        }
         const plan = { features: action.plan.features, timeline: [...action.plan.timeline].sort((a, b) => a.date.localeCompare(b.date)), notes: action.plan.notes };
         const now = new Date();
         if (action.action === "savePlan") {
@@ -552,7 +705,10 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
           break;
         }
         if (!plan.features.length && !plan.timeline.length && !plan.notes) throw new AppError("Add a feature, a timeline step, or a note before you send the plan.");
-        const version = (request.planShared?.version ?? 0) + 1;
+        const [lastPlan] = !request.planShared ? await tx.select({
+          version: sql<number>`coalesce(max((${activities.payload}->>'version')::int), 0)`,
+        }).from(activities).where(and(eq(activities.entityId, request.id), eq(activities.action, "tech_request.plan_shared"))) : [];
+        const version = (request.planShared?.version ?? lastPlan?.version ?? 0) + 1;
         const message = action.message?.trim() || undefined;
         const planShared = { ...plan, version, sharedAt: now.toISOString(), sharedById: actor.id, sharedByName: actor.name, confirmedAt: null, confirmedById: null };
         await tx.update(techRequests).set({ plan, planShared, updatedAt: now }).where(eq(techRequests.id, request.id));
@@ -873,13 +1029,24 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
       }
       case "saveSettings": {
         // Who can sign in is an organisation choice. A tech lead changes the team's working hours and scores, not the sign-in list.
+        const [previous] = await tx.select().from(settings).where(eq(settings.id, 1)).for("update");
+        if (!isOrgAdmin(actor) && action.settings.ticketTypes && JSON.stringify(action.settings.ticketTypes) !== JSON.stringify(ticketTypes(previous?.value ?? {}))) {
+          requireCapability(actor, "org.manage");
+        }
         if (!isOrgAdmin(actor)) {
           // Locked, so an admin's change to the sign-in list at the same moment cannot be written back over.
-          const [saved] = await tx.select().from(settings).where(eq(settings.id, 1)).for("update");
-          const before = [...(saved?.value.requestDomains ?? [])].sort().join(",");
+          const before = [...(previous?.value.requestDomains ?? [])].sort().join(",");
           if ([...action.settings.requestDomains].sort().join(",") !== before) requireCapability(actor, "org.manage");
         }
-        await tx.insert(settings).values({ id: 1, value: action.settings }).onConflictDoUpdate({ target: settings.id, set: { value: action.settings, updatedAt: new Date() } });
+        if (!isOrgAdmin(actor) && action.settings.helpdeskTools && JSON.stringify(action.settings.helpdeskTools) !== JSON.stringify(previous?.value.helpdeskTools ?? [])) {
+          requireCapability(actor, "org.manage");
+        }
+        if (isOrgAdmin(actor) && action.settings.helpdeskTools) {
+          const ids = new Set(action.settings.helpdeskTools.flatMap(tool => tool.owningDepartmentId ? [tool.owningDepartmentId] : []));
+          for (const id of ids) await activeDepartment(tx, id);
+        }
+        const value = { ...action.settings, helpdeskTools: isOrgAdmin(actor) ? action.settings.helpdeskTools ?? previous?.value.helpdeskTools : previous?.value.helpdeskTools, ticketTypes: isOrgAdmin(actor) ? action.settings.ticketTypes ?? previous?.value.ticketTypes : previous?.value.ticketTypes };
+        await tx.insert(settings).values({ id: 1, value }).onConflictDoUpdate({ target: settings.id, set: { value, updatedAt: new Date() } });
         await audit(tx, actor, "settings", "settings.updated", { settings: action.settings }); break;
       }
       case "requestLeave": {

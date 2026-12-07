@@ -13,7 +13,7 @@ const geist = localFont({
 });
 
 export const metadata: Metadata = {
-  title: 'Tech workspace · Urban Gabru',
+  title: 'UG Helpdesk · Urban Gabru',
   description: 'One place for the whole company to ask the tech team for new tools, changes, and fixes, and follow each request. The tech team plans, assigns, and delivers the work here.',
 };
 export default function RootLayout({ children }: Readonly<{children: React.ReactNode}>) {

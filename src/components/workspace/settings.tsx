@@ -4,9 +4,10 @@ import { useState, type FormEvent } from 'react';
 import clsx from 'clsx';
 import { AlertTriangle, CalendarDays, Check, CircleHelp, LoaderCircle, Plus, Target, X } from 'lucide-react';
 import type { DashboardData, Settings } from '@/lib/types';
+import { ticketCategories, ticketTypes, type TicketType } from '@/lib/helpdesk';
 import { isOrgAdmin } from '@/lib/permissions';
 import { EmailSettings } from './email-settings';
-import { FormDate, FormField, Panel } from '@/components/ui';
+import { FormDate, FormField, FormSelect, Panel } from '@/components/ui';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -36,6 +37,11 @@ export function SettingsPage({ data, mutate, busy, onHoliday }: { data: Dashboar
   function numberField(label: string, key: keyof Settings, help?: string, max?: number) {
     const name = String(key);
     return <FormField>{label}<Input type="number" min={name.includes('Capacity') || name.endsWith('TargetHours') ? .5 : 0} max={max} step={name.includes('Weight') ? 1 : .5} required value={String(settings[key])} onChange={event => update(key, Number(event.target.value) as never)} />{help && <span className="field-help">{help}</span>}</FormField>;
+  }
+  const types = ticketTypes(settings);
+  const tools = settings.helpdeskTools ?? [];
+  function updateType(key: string, patch: Partial<TicketType>) {
+    update('ticketTypes', types.map(type => type.key === key ? { ...type, ...patch } : type));
   }
   return <>
     <Alert className="settings-notice"><CircleHelp size={17} /><AlertDescription><p>These rules set every score in the workspace, for past weeks too.</p></AlertDescription></Alert>
@@ -78,6 +84,41 @@ export function SettingsPage({ data, mutate, busy, onHoliday }: { data: Dashboar
           </FieldGroup>
         </CardContent></Card>
       </div>
+      {isOrgAdmin(data.currentUser) && <>
+        <Panel title="Ticket types">
+          <p className="field-help">Changes apply to newly raised or moved tickets.</p>
+          <div className="space-y-3">
+            {types.map(type => <details key={type.key} className="rounded-md border p-3">
+              <summary className="cursor-pointer">{type.label} · {ticketCategories[type.category].label} · {type.queue === 'product' ? 'Product' : 'Tech'}{type.active ? '' : ' · Inactive'}</summary>
+              <FieldGroup className="form-grid mt-3">
+                <FormField>Label<Input required maxLength={100} value={type.label} onChange={event => updateType(type.key, { label: event.target.value })} /></FormField>
+                <FormField>Help text<Input required maxLength={240} value={type.help} onChange={event => updateType(type.key, { help: event.target.value })} /></FormField>
+                <FormField>Category<FormSelect value={type.category} onValueChange={value => updateType(type.key, { category: value as TicketType['category'] })}>
+                  {Object.entries(ticketCategories).map(([key, category]) => <option key={key} value={key}>{category.label}</option>)}
+                </FormSelect></FormField>
+                <FormField>Queue<FormSelect value={type.queue} onValueChange={value => updateType(type.key, { queue: value as TicketType['queue'] })}>
+                  <option value="product">Product</option><option value="tech">Tech</option>
+                </FormSelect></FormField>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={type.active} onChange={event => updateType(type.key, { active: event.target.checked })} /> Available when raising tickets</label>
+              </FieldGroup>
+            </details>)}
+          </div>
+        </Panel>
+        <Panel title="Tools" action={<Button type="button" variant="outline" size="sm" disabled={tools.length >= 100}
+          onClick={() => update('helpdeskTools', [...tools, { id: crypto.randomUUID(), name: '', owningDepartmentId: null }])}><Plus data-icon="inline-start" />Add tool</Button>}>
+          <p className="field-help">When a request is for access or data owned by another department, that department’s team lead reviews it before Tech.</p>
+          <FieldGroup>
+            {tools.map(tool => <div key={tool.id} className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]">
+              <FormField>Tool name<Input required maxLength={120} value={tool.name} onChange={event => update('helpdeskTools', tools.map(item => item.id === tool.id ? { ...item, name: event.target.value } : item))} /></FormField>
+              <FormField>Owning department<FormSelect value={tool.owningDepartmentId ?? ''} onValueChange={value => update('helpdeskTools', tools.map(item => item.id === tool.id ? { ...item, owningDepartmentId: value || null } : item))}>
+                <option value="">No department</option>
+                {data.departments.filter(department => !department.isArchived || department.id === tool.owningDepartmentId).map(department => <option key={department.id} value={department.id}>{department.name}</option>)}
+              </FormSelect></FormField>
+              <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${tool.name || 'tool'}`} onClick={() => update('helpdeskTools', tools.filter(item => item.id !== tool.id))}><X /></Button>
+            </div>)}
+          </FieldGroup>
+        </Panel>
+      </>}
       <div className={clsx('settings-save-row', dirty && 'is-dirty')}>
         <span>{busy ? 'Saving…' : dirty ? 'You have unsaved changes. They apply to the current week once saved.' : 'Changes apply to the current week straight away.'}</span>
         {dirty && !busy && <Button variant="ghost" type="button" onClick={() => { setValidationError(''); setSettings(data.settings); }}>Discard</Button>}

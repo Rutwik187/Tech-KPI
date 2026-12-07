@@ -42,8 +42,8 @@ export function LoginForm({ configured, oauthError }: { configured: boolean; oau
   return (
     <main className="login-page">
       <header className="login-header">
-        <Link href="/login" className="login-brand" aria-label="Urban Gabru tech workspace">
-          <span>urban<span className="login-brand-light">gabru</span><small>TECH WORKSPACE</small></span>
+        <Link href="/login" className="login-brand" aria-label="UG Helpdesk">
+          <span>urban<span className="login-brand-light">gabru</span><small>UG HELPDESK</small></span>
         </Link>
         <ThemeToggle />
       </header>

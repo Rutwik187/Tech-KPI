@@ -22,7 +22,7 @@ export interface LeaveRequest { id: string; requesterId: string; dates: string[]
 /** A day off for the whole team. A half-day holiday takes half the day's hours. */
 export interface Holiday { id: string; date: string; name: string; type: 'full_day' | 'half_day'; }
 /** `requestDomains`: people with a work email on these domains may sign in to raise requests. Empty, the default, means only the people the tech lead adds to a team. */
-export interface Settings { requestDomains: string[]; timezone: string; trackingStartDate: string; workingDays: number[]; workdayStart: string; workdayEnd: string; defaultDevCapacityHours: number; defaultLeadCapacityHours: number; deliveryWeight: number; bugWeight: number; leadTeamWeight: number; leadOwnWeight: number; criticalTargetHours: number; normalTargetHours: number; bandOnTarget: number; bandBelowTarget: number; }
+export interface Settings { ticketTypes?: import('./helpdesk').TicketType[]; helpdeskTools?: import('./helpdesk').HelpdeskTool[]; requestDomains: string[]; timezone: string; trackingStartDate: string; workingDays: number[]; workdayStart: string; workdayEnd: string; defaultDevCapacityHours: number; defaultLeadCapacityHours: number; deliveryWeight: number; bugWeight: number; leadTeamWeight: number; leadOwnWeight: number; criticalTargetHours: number; normalTargetHours: number; bandOnTarget: number; bandBelowTarget: number; }
 /** A ticket a developer asked for. The tech lead approves it into a ticket or declines it with a reason. */
 export interface TicketRequest { id: string; requesterId: string; title: string; description: string; note: string; projectId: string; phaseId: string | null; estimateHours: number; dueDate: string | null; priority: Priority; status: 'pending' | 'approved' | 'declined'; reviewedById: string | null; reviewedAt: string | null; reviewNote: string | null; itemId: string | null; createdAt: string; }
 /** A developer's ask for more hours on their ticket. Approval adds the hours to the estimate and moves the date by them. */
@@ -35,7 +35,7 @@ export type RequestCategory = 'feature' | 'tool' | 'change' | 'problem' | 'data'
  * Where a request is in its flow. `new` waits for a project manager. `forwarded` waits for the tech lead.
  * `assigned` became a ticket or a bug. `declined` was closed with a reason the requester reads.
  */
-export type TechRequestStatus = 'new' | 'forwarded' | 'assigned' | 'declined';
+export type TechRequestStatus = 'new' | 'forwarded' | 'assigned' | 'declined' | 'answered' | 'closed';
 /** A message on a request. An internal one is for the tech side only: project managers, the tech lead, and developers. */
 export interface RequestComment { id: string; requestId: string; authorId: string; authorName: string; authorRole: Role; body: string; internal: boolean; createdAt: string; }
 /** One step in a request's history, such as raised, forwarded, or assigned. A requester gets only the steps meant for them. */
@@ -47,6 +47,9 @@ export interface RequestEvent { id: string; action: string; actorId: string; act
 export interface TechRequest {
   id: string; key: string; requesterId: string; requesterName: string; departmentId: string;
   title: string; description: string; category: RequestCategory; tool: string; priority: Priority; neededBy: string | null;
+  intake?: import('./helpdesk').TicketType | null;
+  toolId?: string | null; approvalDepartmentId?: string | null; departmentApprovedAt?: string | null;
+  queueOwnerId?: string | null; productApprovedAt?: string | null;
   status: TechRequestStatus; forwardedById: string | null; forwardedAt: string | null;
   reviewedById: string | null; reviewedAt: string | null; reviewNote: string | null;
   itemId: string | null; work: RequestWork | null; createdAt: string; updatedAt: string;

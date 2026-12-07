@@ -46,7 +46,7 @@ const assignee = alias(user, "assignee");
  * History steps a requester may read. Returning a request to a project manager, and comment removals, are tech-side
  * housekeeping, so the requester's history leaves them out. Their stage already shows where the request is.
  */
-const REQUESTER_EVENTS = new Set(["tech_request.created", "tech_request.updated", "tech_request.forwarded", "tech_request.assigned", "tech_request.declined", "tech_request.plan_shared", "tech_request.plan_confirmed", "attachment.added", "attachment.removed"]);
+const REQUESTER_EVENTS = new Set(["tech_request.created", "tech_request.rerouted", "tech_request.product_approved", "tech_request.department_approved", "tech_request.answered", "tech_request.closed", "tech_request.reopened", "tech_request.updated", "tech_request.forwarded", "tech_request.assigned", "tech_request.declined", "tech_request.plan_shared", "tech_request.plan_confirmed", "attachment.added", "attachment.removed"]);
 /** History steps everyone on the tech side reads. Comments are shown as comments, so they are not repeated as steps. */
 const HIDDEN_EVENTS = new Set(["tech_request.commented", "tech_request.comment_removed", "tech_request.plan_saved"]);
 
@@ -88,7 +88,7 @@ async function loadTechRequests(where: SQL | undefined, limit: number, viewer: R
     list.push({
       id: event.id, action: event.action, actorId: event.actorId, actorName, createdAt: event.createdAt.toISOString(),
       note: requester && !publicNote ? null : event.reason,
-      payload: requester ? pick(event.payload, ["name", "changes", "type", "version", "plan"]) : event.payload,
+      payload: requester ? pick(event.payload, ["name", "changes", "type", "version", "plan", "smallChange"]) : event.payload,
     });
     history.set(event.entityId, list);
   }
@@ -96,6 +96,8 @@ async function loadTechRequests(where: SQL | undefined, limit: number, viewer: R
   return rows.map(({ request, requesterName, item, assigneeName }) => ({
     id: request.id, key: `REQ-${String(request.sequence).padStart(3, "0")}`, requesterId: request.requesterId, requesterName, departmentId: request.departmentId,
     title: request.title, description: request.description, category: request.category, tool: request.tool, priority: request.priority, neededBy: request.neededBy,
+    toolId: request.toolId, approvalDepartmentId: request.approvalDepartmentId, departmentApprovedAt: request.departmentApprovedAt?.toISOString() ?? null,
+    intake: request.intake, queueOwnerId: request.queueOwnerId, productApprovedAt: request.productApprovedAt?.toISOString() ?? null,
     status: request.status, forwardedById: request.forwardedById, forwardedAt: request.forwardedAt?.toISOString() ?? null,
     reviewedById: request.reviewedById, reviewedAt: request.reviewedAt?.toISOString() ?? null, reviewNote: request.reviewNote,
     itemId: request.itemId, createdAt: request.createdAt.toISOString(), updatedAt: request.updatedAt.toISOString(),
@@ -129,7 +131,8 @@ async function loadRequesterData(currentUser: Member): Promise<DashboardData> {
   const [departmentRows, settingRows, requests, noManager] = await Promise.all([
     loadDepartments(),
     db.select().from(settings).where(eq(settings.id, 1)),
-    loadTechRequests(or(eq(techRequests.requesterId, currentUser.id), currentUser.departmentId ? eq(techRequests.departmentId, currentUser.departmentId) : undefined), 300, "requester"),
+    loadTechRequests(or(eq(techRequests.requesterId, currentUser.id), currentUser.departmentId ? eq(techRequests.departmentId, currentUser.departmentId) : undefined,
+      currentUser.isTeamLead && currentUser.departmentId ? and(eq(techRequests.approvalDepartmentId, currentUser.departmentId), eq(techRequests.status, "new"), sql`${techRequests.departmentApprovedAt} IS NULL`) : undefined), 300, "requester"),
     noProjectManager(),
   ]);
   return {
@@ -145,7 +148,7 @@ async function loadRequesterData(currentUser: Member): Promise<DashboardData> {
  */
 async function loadManagerData(currentUser: Member): Promise<DashboardData> {
   const [departmentRows, settingRows, requests] = await Promise.all([
-    loadDepartments(), db.select().from(settings).where(eq(settings.id, 1)), loadTechRequests(undefined, 500, "project_manager"),
+    loadDepartments(), db.select().from(settings).where(eq(settings.id, 1)), loadTechRequests(sql`(${techRequests.intake} IS NULL OR ${techRequests.intake}->>'queue' = 'product')`, 500, "project_manager"),
   ]);
   return {
     currentUser, members: [currentUser], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [],

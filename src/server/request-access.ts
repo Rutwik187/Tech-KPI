@@ -12,9 +12,10 @@ type RequestRow = typeof techRequests.$inferSelect;
  * Who may see a request, its comments, and its files. Admins, the tech lead, and project managers see every request.
  * A requester sees their own and their team's. A developer sees the request behind their own ticket or bug.
  */
-export async function canSeeRequest(executor: Executor, actor: Member, request: Pick<RequestRow, "requesterId" | "departmentId" | "itemId">): Promise<boolean> {
-  if (can(actor, "requests.review")) return true;
-  if (actor.role === "requester") return request.requesterId === actor.id || (!!actor.departmentId && request.departmentId === actor.departmentId);
+export async function canSeeRequest(executor: Executor, actor: Member, request: Pick<RequestRow, "requesterId" | "departmentId" | "itemId" | "intake" | "approvalDepartmentId" | "departmentApprovedAt" | "status">): Promise<boolean> {
+  if (can(actor, "requests.review")) return actor.role !== "project_manager" || !request.intake || request.intake.queue === "product";
+  if (actor.role === "requester") return request.requesterId === actor.id || (!!actor.departmentId && (request.departmentId === actor.departmentId
+    || (actor.isTeamLead === true && request.approvalDepartmentId === actor.departmentId && request.status === "new" && !request.departmentApprovedAt)));
   if (!request.itemId) return false;
   const [item] = await executor.select({ id: workItems.id }).from(workItems)
     .where(and(eq(workItems.id, request.itemId), eq(workItems.assigneeId, actor.id)));

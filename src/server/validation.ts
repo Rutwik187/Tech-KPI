@@ -33,6 +33,12 @@ const techRequestFields = {
   category: requestCategory, priority, neededBy: date.nullable(), departmentId: uuid,
   tool: z.string().trim().max(120, "Keep the tool name under 120 characters.").optional(),
 };
+const subtype = z.string().regex(/^[a-z][a-z0-9_]{1,39}$/);
+const ticketType = z.object({
+  key: subtype, category: z.enum(["query", "request", "complaint"]),
+  label: z.string().trim().min(1).max(100), help: z.string().trim().min(1).max(240),
+  queue: z.enum(["product", "tech"]), active: z.boolean(),
+}).strict();
 const commentBody = z.string().trim().min(1, "Write a comment first.").max(5000, "Keep a comment under 5,000 characters.");
 /** A request's plan: up to 50 features, 30 timeline steps, and notes. Ids come from the page and only order the rows. */
 const requestPlan = z.object({
@@ -52,6 +58,9 @@ const requestFields = {
   estimateHours: z.number().gt(0, "Estimate the hours this work needs.").max(80).multipleOf(0.01), dueDate: date.nullable().optional(),
 };
 export const settingsSchema = z.object({
+  helpdeskTools: z.array(z.object({ id: uuid, name: shortText.max(120), owningDepartmentId: uuid.nullable() }).strict()).max(100)
+    .refine((tools) => new Set(tools.map((tool) => tool.id)).size === tools.length, "Each tool needs a unique ID.").optional(),
+  ticketTypes: z.array(ticketType).min(1).max(50).refine((types) => new Set(types.map((type) => type.key)).size === types.length, "Each ticket type needs a unique key.").optional(),
   requestDomains: z.array(domain).max(20).refine((list) => new Set(list).size === list.length, "Enter each domain once."),
   timezone: z.literal("Asia/Kolkata"), trackingStartDate: date,
   workingDays: z.array(z.number().int().min(1).max(7)).min(1).max(7).refine((days) => new Set(days).size === days.length, "Working days must be unique."),
@@ -131,12 +140,17 @@ export const actionSchema = z.discriminatedUnion("action", [
   // Another team asks for tech work. Only requesters raise, change, and withdraw these.
   // The page may choose the new request's id, so it can attach files to it right after.
   // A request always goes to the requester's own team. Older pages still send the team, and it must be theirs.
-  z.object({ action: z.literal("createTechRequest"), id: uuid.optional(), ...techRequestFields, departmentId: uuid.optional() }).strict(),
+  z.object({ action: z.literal("createTechRequest"), id: uuid.optional(), ...techRequestFields, category: requestCategory.optional(), subtype: subtype.optional(), toolId: uuid.optional(), departmentId: uuid.optional() }).strict(),
   z.object({ action: z.literal("updateTechRequest"), id: uuid, patch: z.object(techRequestFields).partial().strict() }).strict(),
   z.object({ action: z.literal("withdrawTechRequest"), id: uuid }).strict(),
   // A project manager or the tech lead corrects a request before it is assigned, forwards it, or returns it.
   z.object({ action: z.literal("editTechRequest"), id: uuid, patch: z.object(techRequestFields).partial().strict() }).strict(),
   z.object({ action: z.literal("forwardTechRequest"), id: uuid, priority: priority.optional(), note: z.string().trim().max(5000).optional() }).strict(),
+  z.object({ action: z.literal("approveProductRequest"), id: uuid, note: reason.min(3), smallChange: z.boolean().optional(), priority: priority.optional() }).strict(),
+  z.object({ action: z.literal("decideDepartmentApproval"), id: uuid, approved: z.boolean(), reason: reason.optional() }).strict(),
+  z.object({ action: z.literal("answerQuery"), id: uuid, body: commentBody }).strict(),
+  z.object({ action: z.literal("respondToAnswer"), id: uuid, accepted: z.boolean() }).strict(),
+  z.object({ action: z.literal("rerouteTicket"), id: uuid, subtype, reason: reason.min(3) }).strict(),
   z.object({ action: z.literal("returnTechRequest"), id: uuid, reason: z.string().trim().min(3, "Say what the project manager should check.").max(5000) }).strict(),
   // Anyone who can see a request can comment on it. Only the tech side can mark a comment internal.
   z.object({ action: z.literal("addRequestComment"), requestId: uuid, body: commentBody, internal: z.boolean().optional() }).strict(),

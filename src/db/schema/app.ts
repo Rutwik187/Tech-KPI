@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import type { RequestCategory, RequestPlan, Settings, SharedPlan, TechRequest } from "@/lib/types";
+import type { TicketType } from "@/lib/helpdesk";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 import { user } from "./auth";
 
@@ -118,6 +119,12 @@ export const techRequests = pgTable("tech_kpi_tech_request", {
   departmentId: uuid("department_id").notNull().references(() => departments.id),
   title: text("title").notNull(), description: text("description").notNull(),
   category: text("category").$type<RequestCategory>().notNull(),
+  intake: jsonb("intake").$type<TicketType>(),
+  queueOwnerId: text("queue_owner_id").references(() => user.id, { onDelete: "set null" }),
+  productApprovedAt: stamp("product_approved_at"),
+  toolId: uuid("helpdesk_tool_id"),
+  approvalDepartmentId: uuid("approval_department_id").references(() => departments.id),
+  departmentApprovedAt: stamp("department_approved_at"),
   // The tool or system the request is about, such as Shopify or the CRM. Empty when the requester did not say.
   tool: text("tool").notNull().default(""),
   priority: priority("priority").notNull().default("medium"), neededBy: date("needed_by", { mode: "string" }),
@@ -134,8 +141,8 @@ export const techRequests = pgTable("tech_kpi_tech_request", {
   index("tech_kpi_tech_request_department_idx").on(t.departmentId),
   uniqueIndex("tech_kpi_tech_request_item_idx").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
   check("tech_kpi_tech_request_category", sql`${t.category} IN ('feature', 'tool', 'change', 'problem', 'data', 'access', 'other')`),
-  check("tech_kpi_tech_request_status", sql`${t.status} IN ('new', 'forwarded', 'assigned', 'declined')`),
-  check("tech_kpi_tech_request_reviewed", sql`(${t.status} IN ('new', 'forwarded')) = (${t.reviewedAt} IS NULL)`),
+  check("tech_kpi_tech_request_status", sql`${t.status} IN ('new', 'forwarded', 'assigned', 'declined', 'answered', 'closed')`),
+  check("tech_kpi_tech_request_reviewed", sql`(${t.status} IN ('new', 'forwarded', 'answered', 'closed')) = (${t.reviewedAt} IS NULL)`),
   check("tech_kpi_tech_request_forwarded", sql`${t.status} <> 'forwarded' OR ${t.forwardedAt} IS NOT NULL`),
   check("tech_kpi_tech_request_decline_reason", sql`${t.status} <> 'declined' OR length(btrim(coalesce(${t.reviewNote}, ''))) > 0`),
   check("tech_kpi_tech_request_tool_length", sql`length(${t.tool}) <= 120`),

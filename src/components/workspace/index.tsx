@@ -16,7 +16,7 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupConte
 import { ThemeToggle } from '@/components/theme-toggle';
 import { calculateMemberKpi } from '@/lib/kpi';
 import { canOpen, isSection, type Section } from '@/lib/sections';
-import { attentionItems, bands, DEMO_DATA_KEY, demoSnapshot, demoViewer, displayDate, findMember, firstName, isDone, mutateDemo, OPEN_PARAM, REQUEST_PARAM, roleLabel, roleNames, routeFor, saveDemo, setDemoViewer, statusLabels, subscribeDemo, viewAs, downloadCsv, type ModalState, type Mutation, type MutationFn, type QuickAction, type RequestActionKind } from './lib';
+import { attentionItems, bands, DEMO_DATA_KEY, demoSnapshot, demoViewer, displayDate, findMember, firstName, isDone, mutateDemo, OPEN_PARAM, REQUEST_PARAM, requestStage, roleLabel, roleNames, routeFor, saveDemo, setDemoViewer, statusLabels, subscribeDemo, viewAs, downloadCsv, type ModalState, type Mutation, type MutationFn, type QuickAction, type RequestActionKind } from './lib';
 import { Dashboard } from './dashboard';
 import { Approvals } from './approvals';
 import { LeavePage } from './leave';
@@ -68,14 +68,14 @@ const NAV: { label: string; pages: PageLink[] }[] = [
 function headings(page: string, data: DashboardData, brief: string): { title: string; description: string } {
   const admin = leadsWork(data.currentUser);
   if (data.currentUser.role === 'requester') {
-    const intro = 'Ask the tech team for a new tool, a change, or a fix, and follow each request here until it is done.';
+    const intro = 'Ask. Request. Report. Follow your team’s tickets here.';
     return page === 'account' ? { title: 'My account', description: 'Your profile and sign-in.' }
-      : { title: page === 'requests' ? 'My requests' : greeting(data.currentUser.name, new Date(), data.settings.timezone), description: intro };
+      : { title: page === 'requests' ? 'My tickets' : greeting(data.currentUser.name, new Date(), data.settings.timezone), description: intro };
   }
   if (data.currentUser.role === 'project_manager') {
-    const intro = 'Review what other teams ask for. Ask questions in the comments, correct the details, then forward each request to the tech lead or decline it.';
+    const intro = 'Answer queries and review new features, tools, and changes before handing them to Tech.';
     return page === 'account' ? { title: 'My account', description: 'Your profile and sign-in.' }
-      : { title: page === 'requests' ? 'Requests' : greeting(data.currentUser.name, new Date(), data.settings.timezone), description: intro };
+      : { title: page === 'requests' ? 'Product queue' : greeting(data.currentUser.name, new Date(), data.settings.timezone), description: intro };
   }
   switch (page) {
     case 'standup': return { title: 'Daily standup', description: 'Go through each developer’s open tickets and add new ones as you talk.' };
@@ -87,7 +87,7 @@ function headings(page: string, data: DashboardData, brief: string): { title: st
     case 'leave': return admin
       ? { title: 'Leave', description: 'Who is away and when. Approve leave requests, and add leave for the team.' }
       : { title: 'My leave', description: 'Request leave, follow your requests, and see every day of leave you took or will take.' };
-    case 'requests': return { title: 'Requests', description: 'What Sales, E-commerce, and other teams ask for. Project managers review each request and forward it. Assign forwarded requests to a developer, or decline them with a reason.' };
+    case 'requests': return { title: 'Tech queue', description: 'Review complaints, access, account and data tickets, and work handed over from Product.' };
     case 'team': return { title: 'Team', description: 'The tech team and project managers, their hours at work, leave, and scores.' };
     case 'people': return { title: 'People', description: 'Everyone in the organisation: their role, their team, and their access. Change roles here.' };
     case 'activity': return { title: 'Activity', description: 'Every change across the workspace, newest first: who did what, when, and why.' };
@@ -280,7 +280,7 @@ export function Workspace({ initialData, children }: { initialData: DashboardDat
 
   // A developer's new work starts as a request that the tech lead approves.
   const newTicket = <Button onClick={() => addItem('task')} aria-keyshortcuts="C"><Plus data-icon="inline-start" size={17} />{isAdmin ? 'New ticket' : 'Request ticket'}</Button>;
-  const newRequest = <Button onClick={raiseRequest} aria-keyshortcuts="C"><Plus data-icon="inline-start" size={17} />Raise a request</Button>;
+  const newRequest = <Button onClick={raiseRequest} aria-keyshortcuts="C"><Plus data-icon="inline-start" size={17} />Raise a ticket</Button>;
   const actions: Record<string, ReactNode> = isRequester ? { dashboard: newRequest, requests: newRequest } : isManager ? {} : {
     dashboard: <>{!isAdmin && <Button variant="outline" onClick={() => setModal({ type: 'leave' })}><CalendarPlus data-icon="inline-start" />Request leave</Button>}{isAdmin && <Button variant="outline" onClick={exportScores}><ArrowDownToLine data-icon="inline-start" size={16} />Export report</Button>}{newTicket}</>,
     tickets: newTicket,
@@ -334,7 +334,7 @@ export function Workspace({ initialData, children }: { initialData: DashboardDat
           {week !== currentWeek && <Button variant="link" size="sm" onClick={() => setWeek(currentWeek)}>Back to this week</Button>}
         </div>}
         {blocked ? requestsOnly
-          ? <Panel><EmptyState title="This page is for the tech team" description={isRequester ? 'Raise a request, and follow it on My requests.' : 'Review requests from other teams on Requests.'} action={<Button variant="outline" asChild><Link href={routeFor(data, 'requests')}>{isRequester ? 'Go to my requests' : 'Go to requests'}<ArrowRight data-icon="inline-end" /></Link></Button>} /></Panel>
+          ? <Panel><EmptyState title="This page is for the tech team" description={isRequester ? 'Raise a ticket, and follow it on My tickets.' : 'Review requests from other teams on Requests.'} action={<Button variant="outline" asChild><Link href={routeFor(data, 'requests')}>{isRequester ? 'Go to my tickets' : 'Go to requests'}<ArrowRight data-icon="inline-end" /></Link></Button>} /></Panel>
           : <Panel><EmptyState title={['people', 'other-teams', 'activity'].includes(page) ? 'This page is for admins' : 'This page is for the tech lead'} description="Every page you can use is in the menu." action={<Button variant="outline" asChild><Link href={routeFor(data, 'dashboard')}>Go to my overview<ArrowRight data-icon="inline-end" /></Link></Button>} /></Panel>
         : isRequester ? <>
           {(page === 'dashboard' || page === 'requests') && <MyRequests data={data} onRaise={raiseRequest} onOpen={openRequest} onEdit={editRequest} mutate={mutate} busy={busy} />}
@@ -360,8 +360,8 @@ export function Workspace({ initialData, children }: { initialData: DashboardDat
         </>}
         {children}
         <footer className="workspace-footer">{requestsOnly
-          ? <><span>Urban Gabru tech workspace · India time (Asia/Kolkata)</span>{isRequester ? <span>Press <Kbd>C</Kbd> to raise a request</span> : <span>Press <Kbd>/</Kbd> to search requests</span>}</>
-          : <><span>Urban Gabru tech workspace · {weekLabel === 'This week' ? 'India time (Asia/Kolkata)' : `Showing the week of ${displayDate(week)}`}</span><span>Press <Kbd>{searchKey}</Kbd> to search · <Kbd>C</Kbd> to add a ticket</span></>}</footer>
+          ? <><span>Urban Gabru Helpdesk · India time</span>{isRequester ? <span>Press <Kbd>C</Kbd> to raise a ticket</span> : <span>Press <Kbd>/</Kbd> to search requests</span>}</>
+          : <><span>Urban Gabru Helpdesk · {weekLabel === 'This week' ? 'India time (Asia/Kolkata)' : `Showing the week of ${displayDate(week)}`}</span><span>Press <Kbd>{searchKey}</Kbd> to search · <Kbd>C</Kbd> to add a ticket</span></>}</footer>
       </div>
     </SidebarInset>
     {!requestsOnly && <CommandPalette data={data} open={paletteOpen} onOpenChange={setPaletteOpen} onOpenItem={openItem} onOpenProject={setProjectId} onOpenRequest={openRequest} onCreate={kind => addItem(kind)} onModal={openModal} />}
@@ -412,8 +412,8 @@ function WorkspaceSidebar({ data, page }: { data: DashboardData; page: string })
   const pendingAsks = data.requests.filter(r => r.status === 'pending').length + data.dueDateRequests.filter(r => r.status === 'pending').length + (data.leaveRequests ?? []).filter(r => r.status === 'pending').length;
   const waiting = lead ? pendingAsks + data.items.filter(i => i.type === 'task' ? i.status === 'in_review' : i.status === 'fixed').length : pendingAsks;
   // Requests that wait for this person: forwarded ones for a lead, new ones for a project manager, and their team's under review for a requester.
-  const requestCount = lead ? data.techRequests.filter(r => r.status === 'forwarded').length
-    : me.role === 'project_manager' ? data.techRequests.filter(r => r.status === 'new').length
+  const requestCount = lead ? data.techRequests.filter(r => requestStage(data, r) === 'with_lead').length
+    : me.role === 'project_manager' ? data.techRequests.filter(r => requestStage(data, r) === 'with_pm').length
     : data.techRequests.filter(r => r.status === 'new' || r.status === 'forwarded').length;
   const leaveWaiting = (data.leaveRequests ?? []).filter(r => r.status === 'pending' && (lead || r.requesterId === me.id)).length;
   const counts: Partial<Record<Section, number>> = {
@@ -422,7 +422,7 @@ function WorkspaceSidebar({ data, page }: { data: DashboardData; page: string })
   const attention = new Set<Section>(lead ? ['approvals', 'leave', 'requests'] : me.role === 'project_manager' ? ['requests'] : []);
   // A requester's and a project manager's overview is the request list, so the menu shows it once.
   const requestsHome = me.role === 'requester' || me.role === 'project_manager';
-  const label = (p: PageLink) => p.id === 'requests' && me.role === 'requester' ? 'My requests' : p.label;
+  const label = (p: PageLink) => p.id === 'requests' ? (me.role === 'requester' ? 'My tickets' : me.role === 'project_manager' ? 'Product queue' : 'Tech queue') : p.label;
   const link = (p: PageLink) => {
     const Icon = p.icon;
     const n = counts[p.id] ?? 0;
@@ -434,7 +434,7 @@ function WorkspaceSidebar({ data, page }: { data: DashboardData; page: string })
   };
   const groups = NAV.map(group => ({ ...group, pages: group.pages.filter(p => canOpen(p.id, me.role) && !(requestsHome && p.id === 'dashboard')) })).filter(group => group.pages.length);
   return <Sidebar className="app-sidebar" variant="inset" collapsible="offcanvas">
-    <SidebarHeader><Link className="brand" href={routeFor(data, requestsHome ? 'requests' : 'dashboard')} onClick={close} aria-label="Urban Gabru workspace"><div>urban<span className="brand-light">gabru</span><small>{requestsHome ? 'Tech requests' : 'Tech workspace'}</small></div></Link></SidebarHeader>
+    <SidebarHeader><Link className="brand" href={routeFor(data, requestsHome ? 'requests' : 'dashboard')} onClick={close} aria-label="UG Helpdesk"><div>urban<span className="brand-light">gabru</span><small>UG Helpdesk</small></div></Link></SidebarHeader>
     <SidebarContent>
       {groups.map(group => <SidebarGroup key={group.label}><SidebarGroupLabel>{groups.length === 1 ? 'Requests' : group.label}</SidebarGroupLabel><SidebarGroupContent><SidebarMenu>{group.pages.map(link)}</SidebarMenu></SidebarGroupContent></SidebarGroup>)}
     </SidebarContent>
@@ -455,7 +455,7 @@ function AttentionMenu({ data, onOpen }: { data: DashboardData; onOpen: (id: str
   const requests = admin ? data.requests.filter(r => r.status === 'pending').length : 0;
   const extensions = admin ? data.dueDateRequests.filter(r => r.status === 'pending').length : 0;
   // A project manager acts on new requests. The tech lead acts on the ones forwarded to them.
-  const teamRequests = admin ? data.techRequests.filter(r => r.status === 'forwarded').length : manager ? data.techRequests.filter(r => r.status === 'new').length : 0;
+  const teamRequests = admin ? data.techRequests.filter(r => requestStage(data, r) === 'with_lead').length : manager ? data.techRequests.filter(r => requestStage(data, r) === 'with_pm').length : 0;
   const leaveCount = admin ? (data.leaveRequests ?? []).filter(r => r.status === 'pending').length : 0;
   const total = items.length + requests + extensions + teamRequests + leaveCount;
   return <DropdownMenu>
@@ -464,7 +464,7 @@ function AttentionMenu({ data, onOpen }: { data: DashboardData; onOpen: (id: str
       <DropdownMenuLabel className="attention-menu-label">Needs attention{total ? <span className="tab-count">{total}</span> : null}</DropdownMenuLabel>
       <DropdownMenuSeparator />
       {teamRequests > 0 && <DropdownMenuItem onSelect={() => router.push(routeFor(data, 'requests'))} className="attention-menu-item">
-        <Inbox className="attention-menu-icon" /><span className="attention-menu-title">{admin ? `${teamRequests} forwarded ${teamRequests === 1 ? 'request waits' : 'requests wait'} for you` : `${teamRequests} new ${teamRequests === 1 ? 'request' : 'requests'} from other teams`}</span><span className="attention-menu-reason">{admin ? 'Assign or decline on Requests' : 'Review and forward on Requests'}</span>
+        <Inbox className="attention-menu-icon" /><span className="attention-menu-title">{admin ? `${teamRequests} ${teamRequests === 1 ? 'ticket waits' : 'tickets wait'} for Tech` : `${teamRequests} new ${teamRequests === 1 ? 'request' : 'requests'} from other teams`}</span><span className="attention-menu-reason">{admin ? 'Assign or decline on Requests' : 'Review and forward on Requests'}</span>
       </DropdownMenuItem>}
       {leaveCount > 0 && <DropdownMenuItem onSelect={() => router.push(routeFor(data, 'leave'))} className="attention-menu-item">
         <CalendarPlus className="attention-menu-icon" /><span className="attention-menu-title">{leaveCount} leave {leaveCount === 1 ? 'request waits' : 'requests wait'} for approval</span><span className="attention-menu-reason">Review on Leave</span>

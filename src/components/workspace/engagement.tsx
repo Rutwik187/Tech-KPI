@@ -7,7 +7,7 @@ import { leadsWork } from '@/lib/permissions';
 import { calculateMemberKpi, dateKey, getBugKpi, getWeekRange, getWeekStart, shiftDate, type MemberKpi } from '@/lib/kpi';
 import { Avatar } from '@/components/ui';
 import { Badge } from '@/components/ui/badge';
-import { attentionItems, firstName, findMember, hours } from './lib';
+import { attentionItems, firstName, findMember, hours, requestStage } from './lib';
 import { plural } from './timeline';
 
 export function greeting(name: string, now = new Date(), timezone = 'Asia/Kolkata') {
@@ -23,7 +23,7 @@ export function dayBrief(data: DashboardData, own?: MemberKpi): string {
     const reviews = attention.filter(({ item }) => item.status === 'in_review' || item.status === 'fixed').length;
     const blocked = attention.filter(({ item }) => item.status === 'blocked').length;
     // Forwarded requests wait for the tech lead or an admin to choose a developer.
-    const newRequests = data.techRequests.filter(r => r.status === 'forwarded').length;
+    const newRequests = data.techRequests.filter(r => requestStage(data, r) === 'with_lead').length;
     const parts = [reviews && `${plural(reviews, 'item')} ${reviews === 1 ? 'waits' : 'wait'} for your review`, newRequests && `${plural(newRequests, 'forwarded request')} ${newRequests === 1 ? 'needs' : 'need'} a developer`, blocked && `${plural(blocked, 'ticket')} ${blocked === 1 ? 'is' : 'are'} blocked`].filter(Boolean);
     return parts.length ? `${parts.join('. ')}.` : 'All clear. Nothing waits for you right now.';
   }
