@@ -1270,16 +1270,20 @@ test('someone from another team raises a request, a project manager forwards it,
   await page.keyboard.press('c');
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Raise a ticket' })).toBeVisible();
-  await dialog.getByRole('button', { name: /^Ask for something/ }).click();
-  await dialog.getByRole('button', { name: /^Change or enhancement/ }).click();
-  await expect(dialog).toContainText('Goes to Product');
+  await expect(dialog.getByRole('heading', { name: 'User information' })).toBeVisible();
+  await expect(dialog.getByRole('textbox', { name: 'Title', exact: true })).toHaveCount(0);
+  await dialog.getByRole('textbox', { name: 'Which tool?' }).fill('Shopify');
+  await dialog.getByRole('button', { name: /Shopify/ }).click();
   await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Invoice download for B2B orders');
+  await dialog.getByRole('button', { name: /^Request/ }).click();
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Request type' }), 'Change or enhancement');
+  await expect(dialog.getByRole('status')).toHaveText('Product manager');
+  await expect(dialog.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Invoice download for B2B orders');
   await dialog.getByRole('textbox', { name: 'Details', exact: true }).fill('B2B customers need a GST invoice PDF on the order page. Sample: https://example.com/sample-invoice');
-  // A request goes to the requester's own team, so the form shows it instead of asking.
   await expect(dialog.getByRole('combobox', { name: 'Team', exact: true })).toHaveCount(0);
   await expect(dialog.locator('.request-team-fact')).toContainText('Sales');
-  await expect(dialog.getByRole('radio', { name: 'High', exact: true })).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Send ticket', exact: true }).click();
+  await expect(dialog.getByRole('combobox', { name: 'Priority', exact: true })).toHaveText('P3 · Medium');
+  await dialog.getByRole('button', { name: 'Raise ticket', exact: true }).click();
   await expect(dialog).toBeHidden();
   const card = page.locator('.tech-request-card').filter({ hasText: 'Invoice download for B2B orders' });
   await expect(card).toContainText('With Product manager');
@@ -1291,15 +1295,14 @@ test('someone from another team raises a request, a project manager forwards it,
   await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect(dialog).toBeHidden();
   const raised = (await readDemoData(page)).techRequests.find(request => request.title === 'GST invoice download for B2B orders')!;
-  expect(raised).toMatchObject({ status: 'new', category: 'change', priority: 'low', requesterId: 'demo-priya', departmentId: 'demo-team-1' });
+  expect(raised).toMatchObject({ status: 'new', category: 'change', priority: 'medium', requesterId: 'demo-priya', departmentId: 'demo-team-1' });
 
   // A project manager reviews it first. They ask a question, then forward it with a note only the tech side reads.
   await chooseOption(page, viewAs, 'Kavya Menon · Product manager');
   await expect(page.getByRole('heading', { level: 1, name: 'Product queue' })).toBeVisible();
   await expect(page.locator('[data-slot="sidebar"]').getByRole('link', { name: /^Tickets/ })).toHaveCount(0);
-  const review = page.locator('.tech-request-card').filter({ hasText: 'GST invoice download for B2B orders' });
-  await expect(review.getByRole('button', { name: 'Assign', exact: true })).toHaveCount(0);
-  await review.getByRole('button', { name: 'Details', exact: true }).click();
+  await page.getByRole('radio', { name: /^Approval/ }).click();
+  await page.getByRole('button', { name: 'GST invoice download for B2B orders', exact: true }).click();
   const drawer = page.locator('.drawer');
   await expect(drawer.getByRole('heading', { name: 'GST invoice download for B2B orders' })).toBeVisible();
   await drawer.getByRole('textbox', { name: 'Write a message', exact: true }).fill('Is this for every B2B order, or only GST-registered customers?');
@@ -1435,15 +1438,18 @@ test('the tech lead creates a team and adds its members, who raise requests and 
   await expect(page.getByRole('heading', { name: 'This page is for the tech team' })).toBeVisible();
   await page.locator('[data-slot="sidebar"]').getByRole('link', { name: 'My tickets', exact: true }).click();
   await page.getByRole('button', { name: 'Raise a ticket', exact: true }).first().click();
-  await dialog.getByRole('button', { name: /^Report a problem/ }).click();
-  await dialog.getByRole('button', { name: /^Something is broken/ }).click();
-  await expect(dialog).toContainText('Goes to Tech');
+  await dialog.getByRole('button', { name: /^Complaint/ }).click();
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Complaint type' }), 'Something is broken');
+  await expect(dialog.getByRole('status')).toHaveText('Tech lead');
   await expect(dialog.locator('.request-team-fact')).toContainText('Customer support');
+  await expect(dialog.getByRole('combobox', { name: 'Priority' })).toHaveText('Select priority');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Which tool or system?' }), 'Other');
+  await dialog.getByRole('textbox', { name: 'Tool name' }).fill('Checkout');
   await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Coupon field rejects valid codes');
-  await dialog.getByRole('textbox', { name: /Which tool or system/ }).fill('Checkout');
-  await dialog.getByRole('textbox', { name: 'Details', exact: true }).fill('Since this morning, WELCOME10 shows as invalid at checkout on mobile.');
-  await dialog.getByRole('radio', { name: 'Urgent', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Send ticket', exact: true }).click();
+  await dialog.getByRole('textbox', { name: 'What happened?' }).fill('Since this morning, WELCOME10 shows as invalid at checkout on mobile.');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Is your work blocked?' }), 'Fully blocked');
+  await expect(dialog.getByRole('combobox', { name: 'Priority' })).toHaveText('P1 · Critical');
+  await dialog.getByRole('button', { name: 'Raise ticket', exact: true }).click();
   await expect(dialog).toBeHidden();
 
   // The team lead sees what their teammate raised, under their team's requests.

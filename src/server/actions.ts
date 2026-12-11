@@ -468,7 +468,8 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         if (needsDepartmentReview(intake) && !tool && config.helpdeskTools?.some(tool => tool.owningDepartmentId)) {
           throw new AppError("Choose a tool or source from the catalogue so we can check who owns it.");
         }
-        const priority = intake.category === "complaint" ? action.priority : "low";
+        const priority = action.subtype || intake.category === "complaint" ? action.priority : "low";
+        if (intake.key === "q_howto" && !action.tool && !tool) throw new AppError("Choose the tool you are asking about.");
         if (intake.category === "complaint" && !action.tool && !tool) throw new AppError("Enter the tool or system where the problem happened.");
         // People raise requests for the team an admin put them in. Someone without a team waits until an admin sets it,
         // so nobody can choose a team and then read its requests.

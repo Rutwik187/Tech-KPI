@@ -720,9 +720,14 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
       const tool = next.settings.helpdeskTools?.find(tool => tool.id === mutation.toolId);
       const approvalDepartmentId = intake && needsDepartmentReview(intake) && tool?.owningDepartmentId !== ownTeam ? tool?.owningDepartmentId : null;
       if (intake) {
+        if (mutation.toolId && !tool) throw new Error('Choose a tool from the current catalogue.');
+        if (needsDepartmentReview(intake) && !tool && next.settings.helpdeskTools?.some(option => option.owningDepartmentId)) {
+          throw new Error('Choose a tool or source from the catalogue so we can check who owns it.');
+        }
+        if (intake.key === 'q_howto' && !fields.tool && !tool) throw new Error('Choose the tool you are asking about.');
+        if (intake.category === 'complaint' && !fields.tool && !tool) throw new Error('Enter the tool or system where the problem happened.');
         fields.tool = tool?.name ?? fields.tool;
         fields.category = legacyCategory(intake);
-        if (intake.category !== 'complaint') fields.priority = 'low';
       }
       if (!intake && !requesterCategories.some(c => c.value === fields.category)) throw new Error('Choose New tool or New feature.');
       next.techRequests.unshift({ id: requestId, key: requestKey(sequence), requesterId: actor.id, requesterName: actor.name, ...fields, intake, toolId: tool?.id, approvalDepartmentId, status: 'new', forwardedById: null, forwardedAt: null, reviewedById: null, reviewedAt: null, reviewNote: null, itemId: null, work: null, createdAt: now, updatedAt: now, comments: [], history: [], attachmentCount: 0, plan: null, sharedPlan: null });

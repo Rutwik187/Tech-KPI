@@ -363,7 +363,7 @@ async function main() {
     assert.equal(raised.status, "new"); assert.match(raised.key, /^REQ-\d{3,}$/); assert.equal(raised.requesterName, `${trace}-requester`);
     assert.equal(requesterView.currentUser.departmentId, requestTeam.id); checks += 4;
     await mutate(requesterCookie, { action: "updateTechRequest", id: raised.id, patch: { priority: "urgent" } }, 400);
-    assert.equal(requesterView.techRequests.find((request) => request.id === raised.id)?.priority, "low"); checks++;
+    assert.equal(requesterView.techRequests.find((request) => request.id === raised.id)?.priority, "high"); checks++;
     await mutate(teammateCookie, { action: "updateTechRequest", id: raised.id, patch: { priority: "low" } }, 404);
     await mutate(teammateCookie, { action: "withdrawTechRequest", id: raised.id }, 404);
     // The same team sees each other's requests. Another team does not.
@@ -390,7 +390,7 @@ async function main() {
     const assignedRequest = adminView.techRequests.find((request) => request.id === raised.id)!;
     const fromRequest = adminView.items.find((item) => item.id === assignedRequest.itemId)!;
     assert.equal(assignedRequest.status, "assigned"); assert.equal(fromRequest.assigneeId, member.id); assert.equal(fromRequest.estimateHours, 4);
-    assert.equal(fromRequest.description, teamAsk.description); assert.equal(fromRequest.priority, "low"); assert.equal(fromRequest.phaseId, buildPhase.id); checks += 6;
+    assert.equal(fromRequest.description, teamAsk.description); assert.equal(fromRequest.priority, "high"); assert.equal(fromRequest.phaseId, buildPhase.id); checks += 6;
     assert(adminView.activities.some((event) => event.entityId === fromRequest.id && event.payload.techRequestId === raised.id)); checks++;
     await mutate(adminCookie, { action: "assignTechRequest", id: raised.id, type: "task", assigneeId: member.id, title: `${trace}-twice`, estimateHours: 1 }, 409);
     await mutate(adminCookie, { action: "declineTechRequest", id: raised.id, reason: "Too late to decline" }, 409);

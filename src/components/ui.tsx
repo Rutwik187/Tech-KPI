@@ -109,7 +109,7 @@ export function Panel({ title, eyebrow, description, count, action, children, cl
 }
 
 /** A dialog, or with `drawer` a panel from the right. `headerActions` sit next to the close button. */
-export function Modal({ title, subtitle, children, onClose, drawer = false, headerActions, titleIcon }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; drawer?: boolean; headerActions?: ReactNode; titleIcon?: ReactNode }) {
+export function Modal({ title, subtitle, children, onClose, drawer = false, headerActions, titleIcon, wide = false }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; drawer?: boolean; headerActions?: ReactNode; titleIcon?: ReactNode; wide?: boolean }) {
   const content = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   function focusFirstField(event: Event) {
@@ -131,8 +131,8 @@ export function Modal({ title, subtitle, children, onClose, drawer = false, head
       <div className="drawer-heading-actions">{headerActions}{close(SheetClose)}</div>
     </SheetHeader>{children}
   </SheetContent></Sheet>;
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}><DialogContent ref={content} showCloseButton={false} className="modal flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl" onOpenAutoFocus={focusFirstField} onCloseAutoFocus={restoreFocus}>
-    <DialogHeader className="modal-heading flex flex-row items-start justify-between gap-4"><div><DialogTitle>{title}</DialogTitle><DialogDescription className={cn(!subtitle && "sr-only")}>{subtitle ?? `${title} form`}</DialogDescription></div>{close(DialogClose)}</DialogHeader>{children}
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}><DialogContent ref={content} showCloseButton={false} className={cn("modal flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0", wide ? "sm:max-w-[57rem]" : "sm:max-w-xl")} onOpenAutoFocus={focusFirstField} onCloseAutoFocus={restoreFocus}>
+    <DialogHeader className="modal-heading flex flex-row items-start justify-between gap-4"><div className="flex items-start gap-3">{titleIcon}<div><DialogTitle>{title}</DialogTitle><DialogDescription className={cn(!subtitle && "sr-only")}>{subtitle ?? `${title} form`}</DialogDescription></div></div>{close(DialogClose)}</DialogHeader>{children}
   </DialogContent></Dialog>;
 }
 

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import clsx from 'clsx';
 import { toast } from 'sonner';
 import { useSearchParams } from 'next/navigation';
-import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CheckCheck, CircleHelp, Clock3, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
+import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CheckCheck, CircleHelp, Clock3, Download, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Ticket, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
 import type { DashboardData, Member, RequestCategory, RequestComment, RequestEvent, RequestPlan, TechRequest, WorkItem } from '@/lib/types';
 import { legacyCategory, needsDepartmentReview, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
 import { isOrgAdmin, leadsWork } from '@/lib/permissions';
@@ -23,13 +23,31 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { activeDepartments, requesterCategories, categoryLabel, displayDate, displayDateTime, findDepartment, findMember, firstName, OPEN_STAGES, priorities, REQUEST_PARAM, requestCategories, requestPermissions, requestStage, requestWork, roleNames, routeFor, stageLabels, today, type MutationFn, type RequestActionKind, type RequestStage, type TechRequestInput, type WorkClassification } from './lib';
+import { activeDepartments, requesterCategories, categoryLabel, displayDate, displayDateTime, downloadCsv, findDepartment, findMember, firstName, OPEN_STAGES, priorities, REQUEST_PARAM, requestCategories, requestPermissions, requestStage, requestWork, roleNames, routeFor, stageLabels, today, type MutationFn, type RequestActionKind, type RequestStage, type TechRequestInput, type WorkClassification } from './lib';
 import { ClassificationFields, EstimateField, FormChoice, FormFooter } from './forms';
 import { AttachmentPanel, FilePicker, uploadFiles } from './attachments';
 import { PlanSection, PlanView } from './plan';
 import { plural } from './timeline';
 
 const PRIORITY_OPTIONS = [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }, { value: 'urgent', label: 'Urgent' }];
+const TICKET_PRIORITIES = [
+  { value: 'urgent', label: 'P1 · Critical' },
+  { value: 'high', label: 'P2 · High' },
+  { value: 'medium', label: 'P3 · Medium' },
+  { value: 'low', label: 'P4 · Low' },
+];
+const HELP_DESK_TOOLS = [
+  ['DRR dashboard', 'Daily run rate by channel and SKU'],
+  ['Shopify', 'Website orders and products'],
+  ['CRM', 'Customers and follow-ups'],
+  ['Microsoft Planner', 'Plans, tasks, and boards'],
+  ['Meta Ads', 'Ad campaigns and reporting'],
+  ['Website', 'Online store and checkout'],
+  ['App', 'Mobile app'],
+  ['Google Sheets', 'Shared spreadsheets'],
+  ['PO tracking', 'Purchase orders and fulfilment'],
+  ['UG Helpdesk', 'Queries, requests, and complaints'],
+];
 const categoryIcons: Record<RequestCategory, ReactNode> = {
   tool: <Wrench aria-hidden="true" />, feature: <Sparkles aria-hidden="true" />, change: <PencilLine aria-hidden="true" />, problem: <TriangleAlert aria-hidden="true" />,
   data: <ChartColumn aria-hidden="true" />, access: <KeyRound aria-hidden="true" />, other: <CircleHelp aria-hidden="true" />,
@@ -179,7 +197,7 @@ function TechRequestCard({ data, request, showRequester, onOpen, actions, childr
       <span className="request-category">{categoryIcons[request.category]}{request.intake ? `${ticketCategories[request.intake.category].label} · ${request.intake.label}` : categoryLabel(request.category)}</span>
       {request.intake && <Badge variant="outline">{request.status === 'forwarded' || request.itemId || request.intake.queue === 'tech' ? 'Tech' : 'Product'}</Badge>}
       {request.tool && <span className="request-tool">{request.tool}</span>}
-      {request.intake?.category !== 'query' && <PriorityBadge priority={request.priority} />}
+      {request.intake ? <Badge variant="secondary">{TICKET_PRIORITIES.find(option => option.value === request.priority)?.label}</Badge> : <PriorityBadge priority={request.priority} />}
       {request.neededBy && <span className={clsx((late || soon) && 'due-overdue')}><CalendarDays />Needed by {displayDate(request.neededBy, { weekday: 'short' })}</span>}
     </div>
     <RequestDetails text={request.description} />
@@ -281,11 +299,125 @@ function inboxTabs(lead: boolean, noManager = false): { id: InboxTab; label: str
 }
 type InboxProps = { data: DashboardData; onOpen: OpenRequest; onAct: ActOnRequest; onOpenItem: (id: string) => void; busy: boolean };
 
+const PRODUCT_TABS = [
+  { id: 'queries', label: 'Queries' },
+  { id: 'approval', label: 'Approval' },
+  { id: 'ideation', label: 'Ideation' },
+  { id: 'discussion', label: 'Discussion' },
+  { id: 'tech', label: 'With Tech' },
+  { id: 'returned', label: 'From Tech lead' },
+  { id: 'closed', label: 'Closed' },
+  { id: 'all', label: 'All' },
+] as const;
+type ProductTab = typeof PRODUCT_TABS[number]['id'];
+
+function productTab(request: TechRequest, stage: RequestStage): ProductTab {
+  if (!OPEN_STAGES.includes(stage)) return 'closed';
+  if (stage === 'answered' || (stage === 'with_pm' && request.intake?.category === 'query')) return 'queries';
+  if (stage !== 'with_pm') return 'tech';
+  if (request.history.findLast(event => ['tech_request.forwarded', 'tech_request.returned'].includes(event.action))?.action === 'tech_request.returned') return 'returned';
+  if (!request.productApprovedAt) return 'approval';
+  return request.sharedPlan ? 'discussion' : 'ideation';
+}
+
+function ProductQueue({ data, onOpen }: Pick<InboxProps, 'data' | 'onOpen'>) {
+  const query = useSearchParams();
+  const [tab, setTab] = useState<ProductTab>(() => {
+    const status = query.get('status');
+    return PRODUCT_TABS.find(option => option.id === status)?.id
+      ?? (status === 'with_lead' || status === 'active' ? 'tech' : status === 'with_pm' || status === 'new' ? 'approval' : query.get('q') ? 'all' : 'queries');
+  });
+  const [team, setTeam] = useState(query.get('team') ?? 'all');
+  const [search, setSearch] = useState(query.get('q') ?? '');
+  const [type, setType] = useState('all');
+  const [priority, setPriority] = useState('all');
+  const date = today(data.settings.timezone);
+  const tickets = data.techRequests.map(request => {
+    const stage = requestStage(data, request);
+    const due = request.work?.dueDate ?? request.neededBy;
+    const open = OPEN_STAGES.includes(stage);
+    const reopened = stage === 'with_pm' && request.history.findLast(event =>
+      event.action === 'tech_request.reopened' || event.action === 'tech_request.answered')?.action === 'tech_request.reopened';
+    return {
+      request, stage, tab: productTab(request, stage), due, open, reopened,
+      late: open && !!due && due < date,
+      type: request.intake?.key ?? request.category,
+      typeLabel: request.intake?.label ?? categoryLabel(request.category),
+    };
+  });
+  const teams = data.departments.filter(department => !department.isArchived || tickets.some(({ request }) => request.departmentId === department.id));
+  const types = [...new Map(tickets.map(ticket => [ticket.type, ticket.typeLabel]))].sort((a, b) => a[1].localeCompare(b[1]));
+  const needle = search.trim().toLowerCase();
+  const filtered = tickets.filter(({ request, type: key }) => (team === 'all' || team === request.departmentId)
+    && (type === 'all' || type === key) && (priority === 'all' || priority === request.priority)
+    && `${request.key} ${request.title}`.toLowerCase().includes(needle));
+  const shown = filtered.filter(ticket => tab === 'all' || ticket.tab === tab)
+    .sort((a, b) => Number(b.reopened || b.late) - Number(a.reopened || a.late) || a.request.createdAt.localeCompare(b.request.createdAt));
+  const metrics = [
+    { label: 'Open', value: tickets.filter(ticket => ticket.open).length },
+    { label: 'Late', value: tickets.filter(ticket => ticket.late).length },
+    { label: 'Waiting for your approval', value: tickets.filter(ticket => ticket.tab === 'approval').length },
+    { label: 'Handed to Tech this month', value: tickets.filter(({ request }) => request.forwardedAt && dateKey(request.forwardedAt, data.settings.timezone).slice(0, 7) === date.slice(0, 7)).length },
+  ];
+  function exportTickets() {
+    const safeCell = (value: string) => /^\s*[=+@-]|^[\t\r\n]/.test(value) ? "'" + value : value;
+    downloadCsv([
+      ['ID', 'Title', 'Raised by', 'Team', 'Type', 'Priority', 'Stage', 'Raised at', 'Due date'],
+      ...shown.map(({ request, typeLabel, stage, due }) => [
+        request.key, request.title, request.requesterName, findDepartment(data, request.departmentId)?.name ?? '',
+        typeLabel, TICKET_PRIORITIES.find(option => option.value === request.priority)?.label ?? '', stageLabels[stage], request.createdAt, due ?? '',
+      ].map(safeCell)),
+    ], 'product-tickets.csv');
+  }
+  return <div className="product-queue">
+    <div className="product-queue-actions"><Button variant="outline" onClick={exportTickets} disabled={!shown.length}><Download data-icon="inline-start" />Download tickets</Button></div>
+    <dl className="product-queue-metrics">
+      {metrics.map(metric => <div key={metric.label}><dt>{metric.label}</dt><dd>{metric.value}</dd></div>)}
+    </dl>
+    <Card className="work-list-panel">
+      <div className="work-list-tabs">
+        <ToggleGroup type="single" value={tab} onValueChange={value => { if (value) setTab(value as ProductTab); }} className="status-tabs" aria-label="Filter by stage">
+          {PRODUCT_TABS.map(option => <ToggleGroupItem key={option.id} value={option.id}>{option.label}<span className="tab-count">{filtered.filter(ticket => option.id === 'all' || ticket.tab === option.id).length}</span></ToggleGroupItem>)}
+        </ToggleGroup>
+      </div>
+      <div className="list-toolbar">
+        <Input data-page-search aria-label="Search title or ticket ID" placeholder="Search title or ticket ID" value={search} onChange={event => setSearch(event.target.value)} className="product-queue-search" />
+        <div className="filter-controls">
+          <FormSelect aria-label="Filter by team" value={team} onValueChange={setTeam}><option value="all">All teams</option>{teams.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}</FormSelect>
+          <FormSelect aria-label="Filter by type" value={type} onValueChange={setType}><option value="all">All types</option>{types.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</FormSelect>
+          <FormSelect aria-label="Filter by priority" value={priority} onValueChange={setPriority}><option value="all">All priorities</option>{TICKET_PRIORITIES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</FormSelect>
+        </div>
+        <span className="product-queue-order">Reopened and late first, then oldest</span>
+      </div>
+      {shown.length ? <div className="product-queue-scroll"><table className="product-queue-table">
+        <thead><tr>{['Ticket', 'Raised by', 'Type', 'Priority', 'Stage', 'Time left'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{shown.map(({ request, typeLabel, stage, due, open, late }) => {
+          const days = due ? daysBetween(date, due) : 0;
+          return <tr key={request.id}>
+            <th scope="row"><span className="item-key">{request.key}</span><button type="button" className="product-ticket-link" onClick={() => onOpen(request)}>{request.title}</button></th>
+            <td>{request.requesterName}<small>{findDepartment(data, request.departmentId)?.name ?? 'Former team'} · {when(data, request.createdAt)}</small></td>
+            <td><Badge variant="secondary">{request.intake ? ticketCategories[request.intake.category].label : 'Request'}</Badge><small>{typeLabel}</small></td>
+            <td><Badge variant="secondary">{TICKET_PRIORITIES.find(option => option.value === request.priority)?.label.split(' · ')[0]}</Badge></td>
+            <td><StageBadge stage={stage} /></td>
+            <td className={late ? 'due-overdue' : undefined}>{!due || !open ? '—' : late ? `Late by ${plural(-days, 'day')}` : days === 0 ? 'Due today' : `${plural(days, 'day')} left`}</td>
+          </tr>;
+        })}</tbody>
+      </table></div> : <EmptyState compact title="No tickets here" description="Try another tab or change your filters." />}
+    </Card>
+  </div>;
+}
+
 /**
  * The inbox for requests from other teams. A project manager reviews new requests and forwards them. The tech lead assigns
  * forwarded ones, and can act on new ones too. Requests to review come first: the most urgent, then the soonest needed, then the oldest.
  */
-export function RequestInbox({ data, onOpen, onAct, onOpenItem, busy }: InboxProps) {
+export function RequestInbox(props: InboxProps) {
+  return props.data.currentUser.role === 'project_manager'
+    ? <ProductQueue data={props.data} onOpen={props.onOpen} />
+    : <TechQueue {...props} />;
+}
+
+function TechQueue({ data, onOpen, onAct, onOpenItem, busy }: InboxProps) {
   const query = useSearchParams();
   const lead = leadsWork(data.currentUser);
   const noManager = !!data.noProjectManager;
@@ -418,7 +550,7 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
     headerActions={<Button variant="ghost" size="icon-sm" onClick={() => void copyLink()} aria-label={`Copy link to ${request.key}`} title="Copy link"><Link2 /></Button>}>
     <div className="item-drawer-body request-drawer-body">
       <div className="detail-title-row"><h2>{request.title}</h2></div>
-      <div className="detail-status-row"><StageBadge stage={stage} />{request.intake?.category !== 'query' && <PriorityBadge priority={request.priority} />}<span className="request-category">{categoryIcons[request.category]}{request.intake ? `${ticketCategories[request.intake.category].label} · ${request.intake.label}` : categoryLabel(request.category)}</span></div>
+      <div className="detail-status-row"><StageBadge stage={stage} />{request.intake ? <Badge variant="secondary">{TICKET_PRIORITIES.find(option => option.value === request.priority)?.label}</Badge> : <PriorityBadge priority={request.priority} />}<span className="request-category">{categoryIcons[request.category]}{request.intake ? `${ticketCategories[request.intake.category].label} · ${request.intake.label}` : categoryLabel(request.category)}</span></div>
       {next && <div className="detail-actions">
         {can.departmentApproval && <>
           <Button size="sm" disabled={busy} onClick={() => void mutate({ action: 'decideDepartmentApproval', id: request.id, approved: true }, 'Approval recorded. Tech can now review this ticket.')}>Approve for Tech</Button>
@@ -712,16 +844,27 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
   const ownTeam = teams.find(t => t.id === data.currentUser.departmentId);
   const pickTeam = staff && !editing?.intake;
   const noTeam = !pickTeam && !editing && !ownTeam;
-  // People in other teams ask for a new tool or a new feature. A project manager can file a request under any kind.
   // An older request keeps its kind as a choice, so editing it never changes the kind by surprise.
-  const [ticketCategory, setTicketCategory] = useState<TicketCategory | null>(null);
-  const [subtype, setSubtype] = useState('');
-  const [toolId, setToolId] = useState('');
-  const [step, setStep] = useState(1);
   const types = ticketTypes(data.settings).filter(type => type.active);
+  const firstType = types.find(type => type.key === 'q_howto') ?? types[0];
+  const [ticketCategory, setTicketCategory] = useState<TicketCategory | undefined>(firstType?.category);
+  const [subtype, setSubtype] = useState(firstType?.key ?? '');
+  const [priority, setPriority] = useState(firstType?.category === 'request' ? 'medium' : firstType?.category === 'complaint' ? '' : 'low');
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [workBlocked, setWorkBlocked] = useState('');
+  const [toolSearch, setToolSearch] = useState('');
+  const [toolName, setToolName] = useState('');
+  const [toolId, setToolId] = useState('');
   const selected = types.find(type => type.key === subtype);
   const tools = data.settings.helpdeskTools ?? [];
   const selectedTool = tools.find(tool => tool.id === toolId);
+  const toolOptions = tools.length ? tools.map(tool => ({ value: tool.id, name: tool.name, hint: '' })) : HELP_DESK_TOOLS.map(([name, hint]) => ({ value: name, name, hint }));
+  const pickedTool = toolOptions.find(tool => tool.value === toolId);
+  const requiresTool = selected?.key === 'q_howto' || selected?.category === 'complaint'
+    || ['r_feature', 'r_change', 'r_access_tool', 'r_access_planner', 'r_data'].includes(subtype);
+  const showTool = !!selected && !['r_tool', 'r_account'].includes(subtype);
+  const revealDetails = !!selected && (selected.key !== 'q_howto' || !!toolId);
   const departmentReview = selected && needsDepartmentReview(selected);
   const requiresCatalogueTool = departmentReview && tools.some(tool => tool.owningDepartmentId);
   const awaitsApproval = departmentReview && selectedTool?.owningDepartmentId && selectedTool.owningDepartmentId !== ownTeam?.id;
@@ -739,13 +882,17 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const values: TechRequestInput = {
-      title: String(fields.get('title')).trim(), description: String(fields.get('description')).trim(), category: selected ? legacyCategory(selected) : category, tool: String(fields.get('tool') ?? '').trim(),
+      title: String(fields.get('title')).trim(), description: String(fields.get('description')).trim(), category: !editing && selected ? legacyCategory(selected) : category, tool: String(fields.get('tool') ?? '').trim(),
       priority: (fields.get('priority') ?? editing?.priority ?? 'low') as TechRequest['priority'], neededBy: neededBy || null, departmentId,
     };
     if (!editing) {
-      if (!selected || step !== 3) return;
+      if (!selected || !canRaise || busy || uploading) return;
+      values.tool = showTool ? pickedTool?.name ?? toolName.trim() : '';
+      values.neededBy = null;
+      const blocked = fields.get('workBlocked');
+      if (blocked) values.description += `\n\nWork blocked: ${blocked}`;
       const id = crypto.randomUUID();
-      if (!await mutate({ action: 'createTechRequest', id, subtype, ...(selectedTool && selected.key !== 'r_tool' ? { toolId: selectedTool.id } : {}), ...values }, files.length && live ? 'Request sent. Uploading your files…' : 'Request sent. You can follow it here.')) return;
+      if (!await mutate({ action: 'createTechRequest', id, subtype, ...(selectedTool && selected.key !== 'r_tool' ? { toolId: selectedTool.id } : {}), ...values }, files.length && live ? 'Ticket raised. Uploading your files…' : 'Ticket raised. You can follow it here.')) return;
       if (files.length && live) {
         setUploading(true);
         const attached = await uploadFiles({ requestId: id }, files);
@@ -768,60 +915,147 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
     const requester = editing.requesterName.split(' ')[0];
     if (await mutate(staff ? { action: 'editTechRequest', id: editing.id, patch } : { action: 'updateTechRequest', id: editing.id, patch }, staff ? `Request updated. ${requester} sees the change in its history.` : 'Request updated')) onClose();
   }
-  const subtitle = staff ? `${editing!.key} · from ${editing!.requesterName}. Correct it before it goes to a developer. The change shows in its history.`
-    : editing ? `${editing.key} · You can change the details while the ticket is in its first queue and still awaiting review.`
-    : 'Choose a category and type, then add the details.';
-  return <Modal title={editing ? 'Edit ticket' : 'Raise a ticket'} subtitle={subtitle} onClose={onClose}>
+  const canRaise = !!(departmentId && !noTeam && selected && priority && revealDetails
+    && title.trim().length >= 3 && description.trim().length >= 10
+    && (selected.category !== 'complaint' || workBlocked)
+    && (!requiresTool || pickedTool || (toolId === 'other' && toolName.trim()))
+    && (!requiresCatalogueTool || selectedTool));
+  if (!editing) {
+    const me = data.currentUser;
+    const queue = selected?.queue ?? (ticketCategory === 'query' ? 'product' : ticketCategory === 'complaint' ? 'tech' : undefined);
+    return <Modal title="Raise a ticket" subtitle="We’ll send your ticket to the right team. You can follow it here." onClose={onClose} wide
+      titleIcon={<span className="intake-title-icon"><Ticket size={22} aria-hidden="true" /></span>}>
+      <form onSubmit={submit} className="item-form">
+        <div className="modal-form-body intake-body">
+          {noTeam && <Alert variant="destructive"><Briefcase /><AlertTitle>You are not in a team yet</AlertTitle><AlertDescription>Ask an admin to add you to a team before you raise a ticket.</AlertDescription></Alert>}
+          <IntakeSection number={1} title="User information">
+            <div className="intake-profile">
+              <Avatar member={me} />
+              <dl className="intake-columns">
+                <div><dt>Full name</dt><dd>{me.name}</dd></div>
+                <div><dt>Raised by (email ID)</dt><dd>{me.email}</dd></div>
+                <div className="request-team-fact"><dt>Department</dt><dd>{ownTeam?.name ?? 'No team yet'}</dd></div>
+              </dl>
+            </div>
+          </IntakeSection>
+          <IntakeSection number={2} title="Ticket type">
+            <div className="intake-columns" role="group" aria-label="Ticket category">
+              {(Object.keys(ticketCategories) as TicketCategory[]).filter(key => types.some(type => type.category === key)).map(key => {
+                const info = ticketCategories[key];
+                const Icon = key === 'query' ? CircleHelp : key === 'request' ? Plus : TriangleAlert;
+                return <Button key={key} type="button" variant="outline" aria-pressed={ticketCategory === key} className={`intake-category intake-category-${key}`} onClick={() => {
+                  if (ticketCategory === key) return;
+                  setTicketCategory(key);
+                  if (toolId === 'none') setToolId('');
+                  setSubtype(key === 'query' ? types.find(type => type.key === 'q_howto')?.key ?? '' : '');
+                  setPriority(key === 'query' ? 'low' : key === 'request' ? 'medium' : '');
+                  setToolSearch('');
+                }}>
+                  <span className="intake-category-icon"><Icon aria-hidden="true" /></span>
+                  <span><strong>{info.label}</strong><small>{info.prompt}</small></span>
+                  <i aria-hidden="true" />
+                </Button>;
+              })}
+            </div>
+            <div className="intake-columns">
+              <FormField>{ticketCategory ? ticketCategories[ticketCategory].label : 'Ticket'} type
+                <FormSelect required name="subtype" value={subtype} onValueChange={value => { setSubtype(value); setToolSearch(''); if (toolId === 'none') setToolId(''); }}>
+                  <option value="" disabled>Select type</option>
+                  {types.filter(type => type.category === ticketCategory).map(type => <option key={type.key} value={type.key}>{type.label}</option>)}
+                </FormSelect>
+                {selected && <span className="field-help">{selected.help}</span>}
+              </FormField>
+              <FormField>Priority
+                <FormSelect name="priority" required value={priority} onValueChange={setPriority}>
+                  <option value="" disabled>Select priority</option>
+                  {TICKET_PRIORITIES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </FormSelect>
+              </FormField>
+              <div className="intake-assignment">
+                <div>Assigned to <small>automatic</small></div>
+                <p role="status">{queue ? <><ArrowUpRight size={15} aria-hidden="true" />{queue === 'product' ? 'Product manager' : 'Tech lead'}</> : 'Set by ticket type'}</p>
+                {awaitsApproval && <span className="field-help">Department approval first</span>}
+              </div>
+            </div>
+          </IntakeSection>
+          <IntakeSection number={3} title="Ticket information">
+            {!selected && <p className="field-help">Choose a ticket type to see its fields.</p>}
+            {showTool && (subtype === 'q_howto' && !toolId ? <div className="intake-tool-field">
+              <label htmlFor="intake-tool-search">Which tool? <span aria-hidden="true">*</span></label>
+              <div className="intake-tool-list">
+                <Input id="intake-tool-search" placeholder="Search tools…" value={toolSearch} onChange={event => setToolSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
+                <div role="group" aria-label="Tools">
+                  {toolOptions.filter(tool => `${tool.name} ${tool.hint}`.toLowerCase().includes(toolSearch.trim().toLowerCase())).map(tool =>
+                    <button key={tool.value} type="button" onClick={() => setToolId(tool.value)}>
+                      <span aria-hidden="true">{tool.name.split(' ').slice(0, 2).map(word => word[0]).join('')}</span>
+                      <span>{tool.name}{tool.hint && <small>{tool.hint}</small>}</span>
+                    </button>)}
+                  <button type="button" onClick={() => setToolId('other')}><span aria-hidden="true">+</span><span>Other</span></button>
+                </div>
+              </div>
+              <p className="field-help">Pick a tool to see the question fields.</p>
+            </div> : <FormField>Which tool or system?{!requiresTool && <span className="optional">optional</span>}
+              <FormSelect name="toolChoice" required={requiresTool} value={toolId} onValueChange={setToolId}>
+                <option value="" disabled={requiresTool}>Select tool</option>
+                {!requiresTool && <option value="none">No tool</option>}
+                {toolOptions.map(tool => <option key={tool.value} value={tool.value}>{tool.name}</option>)}
+                {!requiresCatalogueTool && <option value="other">Other</option>}
+              </FormSelect>
+            </FormField>)}
+            {showTool && toolId === 'other' && <FormField>Tool name<Input required={requiresTool} maxLength={120} value={toolName} onChange={event => setToolName(event.target.value)} /></FormField>}
+            {revealDetails && <>
+              <FormField>Title<Input name="title" required minLength={3} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} autoComplete="off" /></FormField>
+              {selected?.category === 'complaint' && <FormField>Is your work blocked?
+                <FormSelect name="workBlocked" required value={workBlocked} onValueChange={value => { setWorkBlocked(value); if (value === 'Fully blocked') setPriority('urgent'); }}>
+                  <option value="" disabled>Select</option>
+                  {['Fully blocked', 'Partly (I have a workaround)', 'Not blocked'].map(value => <option key={value}>{value}</option>)}
+                </FormSelect>
+              </FormField>}
+              <FormField>{selected?.category === 'query' ? 'Description' : selected?.category === 'complaint' ? 'What happened?' : 'Details'}
+                <Textarea name="description" required minLength={10} maxLength={selected?.category === 'complaint' ? 19900 : 20000} rows={4} value={description} onChange={event => setDescription(event.target.value)}
+                  placeholder={selected?.category === 'query' ? 'Describe your question. What do you want to know?' : selected?.category === 'complaint' ? 'What went wrong?' : 'What should happen, and why does your team need it?'} />
+              </FormField>
+              <FormField><span className="inline-flex items-center gap-1"><Paperclip size={15} aria-hidden="true" />Attachment</span> <span className="optional">optional</span>
+                {live ? <FilePicker files={files} onChange={setFiles} disabled={busy || uploading} /> : <span className="field-help">Attachments are available in the live workspace.</span>}
+                {selected?.category === 'complaint' && <span className="field-help">A screenshot or short screen recording helps Tech fix it faster.</span>}
+              </FormField>
+            </>}
+          </IntakeSection>
+        </div>
+        <FormFooter busy={busy || uploading} disabled={!canRaise} onClose={onClose} label={uploading ? 'Uploading files…' : 'Raise ticket'} />
+      </form>
+    </Modal>;
+  }
+  return <Modal title="Edit ticket" subtitle={`${editing.key} · ${staff ? `from ${editing.requesterName}. Changes appear in the ticket history.` : 'You can update the details while this ticket awaits review.'}`} onClose={onClose}>
     <form onSubmit={submit} className="item-form">
       <FieldGroup className="modal-form-body">
-        {noTeam && <Alert variant="destructive"><Briefcase /><AlertTitle>You are not in a team yet</AlertTitle><AlertDescription>An admin adds you to your team, such as Sales. Then you can raise requests for it here.</AlertDescription></Alert>}
-        {!editing && step === 1 && <FieldGroup>
-          <h3>What is it?</h3>
-          {Object.entries(ticketCategories).filter(([key]) => types.some(type => type.category === key)).map(([key, info]) =>
-            <Button key={key} type="button" variant="outline" className="h-auto justify-start whitespace-normal p-3 text-left" onClick={() => {
-              if (ticketCategory !== key) setSubtype('');
-              setTicketCategory(key as TicketCategory); setStep(2);
-            }}><span><strong className="block">{info.prompt}</strong><span className="block font-normal">{info.help}</span></span></Button>)}
-        </FieldGroup>}
-        {!editing && step === 2 && <FieldGroup>
-          <h3>What kind?</h3>
-          {types.filter(type => type.category === ticketCategory).map(type =>
-            <Button key={type.key} type="button" variant="outline" className="h-auto justify-start whitespace-normal p-3 text-left" onClick={() => {
-              setSubtype(type.key); setStep(3);
-            }}><span><strong className="block">{type.label}</strong><span className="block font-normal">{type.help}</span></span></Button>)}
-        </FieldGroup>}
-        <fieldset hidden={!editing && step !== 3} disabled={!editing && step !== 3}>
-        <FieldGroup>
-        <FormField className="title-label">Title<Input className="task-title-input" name="title" required minLength={3} maxLength={200} defaultValue={editing?.title} placeholder="e.g. A shared inbox for customer WhatsApp messages" autoComplete="off" /></FormField>
-        {selected && <p className="field-help" role="status">Goes to {selected.queue === 'product' ? 'Product' : 'Tech'} · {selected.label}{awaitsApproval ? ' · Department approval first' : ''}</p>}
-        {editing && !editing.intake && <FormField>What kind of request is it?
+        <FormField className="title-label">Title<Input className="task-title-input" name="title" required minLength={3} maxLength={200} defaultValue={editing.title} autoComplete="off" /></FormField>
+        {!editing.intake && <FormField>What kind of request is it?
           <ToggleGroup type="single" variant="outline" value={category} onValueChange={value => { if (value) setCategory(value as RequestCategory); }} className="category-choice" aria-label="Kind of request">
             {kinds.map(c => <ToggleGroupItem key={c.value} value={c.value}>{categoryIcons[c.value]}{c.label}</ToggleGroupItem>)}
           </ToggleGroup>
           <span className="field-help">{kinds.find(c => c.value === category)?.hint}</span></FormField>}
-        {!editing && selected?.key !== 'r_tool' && tools.length > 0 && <FormField>Tool or source
-          <FormSelect required={requiresCatalogueTool} value={toolId} onValueChange={setToolId}>
-            <option value="" disabled={requiresCatalogueTool}>{requiresCatalogueTool ? 'Choose a tool' : 'Other or no tool'}</option>
-            {tools.map(tool => <option key={tool.id} value={tool.id}>{tool.name}</option>)}
-          </FormSelect>
-        </FormField>}
-        {(editing || selected?.key !== 'r_tool' && !requiresCatalogueTool && !selectedTool) && <FormField>Which tool or system is it about? {selected?.category !== 'complaint' && <span className="optional">optional</span>}<Input name="tool" readOnly={!!editing?.toolId} required={selected?.category === 'complaint'} maxLength={120} defaultValue={editing?.tool} placeholder="e.g. Shopify, the CRM, the website, Google Sheets" autoComplete="off" /></FormField>}
-        <FormField>{selected?.category === 'query' ? 'Your question' : 'Details'}<Textarea name="description" required minLength={10} maxLength={20000} rows={5} defaultValue={editing?.description} placeholder={selected?.category === 'query' ? 'What do you want to know?' : selected?.category === 'complaint' || category === 'problem' ? 'What went wrong, where, and since when? Attach a screenshot or a short screen recording.' : category === 'tool' ? 'What should the tool do, who will use it, and how do you work today? Name any tool you already like.' : 'What should happen, and why does your team need it? Add links to examples, sheets, or designs.'} /></FormField>
-        <FieldGroup className="form-grid">
+        <FormField>Which tool or system is it about?<Input name="tool" readOnly={!!editing.toolId} required={editing.intake?.category === 'complaint'} maxLength={120} defaultValue={editing.tool} autoComplete="off" /></FormField>
+        <FormField>Details<Textarea name="description" required minLength={10} maxLength={20000} rows={5} defaultValue={editing.description} /></FormField>
+        {!editing.intake && <FieldGroup className="form-grid">
           {pickTeam
             ? <FormField>Team<FormSelect required value={departmentId} onValueChange={setDepartmentId}><option value="" disabled>Choose the team</option>{teamChoices.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</FormSelect></FormField>
             : <div className="request-team-fact"><span>For</span>{departmentId ? <TeamTag data={data} id={departmentId} /> : <em>No team yet</em>}</div>}
           <FormField>Needed by <span className="optional">optional</span><FormDate value={neededBy} min={day} onValueChange={setNeededBy} placeholder="No date" /></FormField>
-        </FieldGroup>
-        {(selected?.category === 'complaint' || editing?.intake?.category === 'complaint' || (editing && !editing.intake)) && <FormField>How urgent is it?<FormChoice name="priority" defaultValue={editing?.priority ?? 'medium'} options={PRIORITY_OPTIONS} /><span className="field-help">Urgent means work or sales stopped right now.</span></FormField>}
-        {!editing && <FormField>Files <span className="optional">optional</span>
-          {live ? <FilePicker files={files} onChange={setFiles} disabled={busy || uploading} /> : <span className="field-help">Attach files in your live workspace.</span>}</FormField>}
-        {editing && <p className="form-help">To add or remove files, open the request and use Files.</p>}
-        </FieldGroup>
-        </fieldset>
-        {!editing && step > 1 && <Button type="button" variant="ghost" className="self-start" onClick={() => setStep(step - 1)}>Back</Button>}
+        </FieldGroup>}
+        {(!editing.intake || editing.intake.category === 'complaint') && <FormField>Priority<FormSelect name="priority" defaultValue={editing.priority}>
+          {TICKET_PRIORITIES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </FormSelect></FormField>}
+        <p className="form-help">To add or remove files, open the ticket and use Files.</p>
       </FieldGroup>
-      {(editing || step === 3) && <FormFooter busy={busy || uploading} disabled={!departmentId || noTeam || !!requiresCatalogueTool && !selectedTool} onClose={onClose} label={uploading ? 'Uploading files…' : editing ? 'Save changes' : files.length ? `Send request with ${plural(files.length, 'file')}` : 'Send ticket'} />}
+      <FormFooter busy={busy} disabled={!departmentId} onClose={onClose} label="Save changes" />
     </form>
   </Modal>;
+}
+
+function IntakeSection({ number, title, children }: { number: number; title: string; children: ReactNode }) {
+  return <section className="intake-section">
+    <h3><span aria-hidden="true">{number}</span>{title}</h3>
+    <div className="intake-section-body">{children}</div>
+  </section>;
 }
