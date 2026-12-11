@@ -1709,3 +1709,21 @@ button.project-title svg { width:15px; height:15px; color:var(--muted-foreground
 @media (max-width:640px) {
   .helpdesk-filed-fields { grid-template-columns:1fr; }
 }
+
+.my-tickets-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; padding:0 14px; }
+.my-tickets-toolbar .form-select { width:10rem; margin-block:7px; }
+.my-tickets-table { min-width:610px; }
+.my-tickets-table tbody tr { position:relative; }
+.my-tickets-table tbody tr:focus-within { background:var(--muted); }
+.my-tickets-table tbody th { width:36%; font-weight:500; }
+.my-tickets-table tbody th .my-ticket-meta {
+  display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 8px; margin-bottom:3px;
+  color:var(--muted-foreground); font-size:12px;
+}
+.my-ticket-meta > span + span::before { content:"·"; margin-right:8px; }
+.my-tickets-table .product-ticket-link { overflow-wrap:anywhere; }
+.my-tickets-table .product-ticket-link::after { position:absolute; inset:0; content:""; }
+.my-ticket-owner { color:var(--muted-foreground); }
+.my-ticket-category-query { color:var(--primary); background:color-mix(in oklab, var(--primary) 12%, var(--card)); }
+.my-ticket-category-request { color:var(--chart-4); background:color-mix(in oklab, var(--chart-4) 12%, var(--card)); }
+.my-ticket-category-complaint { color:var(--destructive); background:color-mix(in oklab, var(--destructive) 12%, var(--card)); }

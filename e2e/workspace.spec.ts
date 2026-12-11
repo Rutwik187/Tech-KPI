@@ -1291,15 +1291,18 @@ test('someone from another team raises a request, a project manager forwards it,
   await expect(dialog.getByRole('combobox', { name: 'Priority', exact: true })).toHaveText('P3 · Medium');
   await dialog.getByRole('button', { name: 'Raise ticket', exact: true }).click();
   await expect(dialog).toBeHidden();
-  const card = page.locator('.tech-request-card').filter({ hasText: 'Invoice download for B2B orders' });
-  await expect(card).toContainText('With Product manager');
-  await expect(card.getByRole('link', { name: 'https://example.com/sample-invoice' })).toHaveAttribute('target', '_blank');
+  const row = page.getByRole('row').filter({ hasText: 'Invoice download for B2B orders' });
+  await expect(row).toContainText('In approval');
+  await expect(row).toContainText('Product manager');
+  await row.getByRole('button', { name: 'Invoice download for B2B orders' }).click();
+  const drawer = page.locator('.drawer');
+  await expect(drawer.getByRole('link', { name: 'https://example.com/sample-invoice' })).toHaveAttribute('target', '_blank');
 
   // Until a project manager forwards it, the requester can change it.
-  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  await drawer.getByRole('button', { name: 'Edit', exact: true }).click();
   await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('GST invoice download for B2B orders');
   await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
-  await expect(dialog).toBeHidden();
+  await closeDrawer(page);
   const raised = (await readDemoData(page)).techRequests.find(request => request.title === 'GST invoice download for B2B orders')!;
   expect(raised).toMatchObject({ status: 'new', category: 'change', tool: 'Commerce', priority: 'medium', requesterId: 'demo-priya', departmentId: 'demo-team-1' });
 
@@ -1309,7 +1312,6 @@ test('someone from another team raises a request, a project manager forwards it,
   await expect(page.locator('[data-slot="sidebar"]').getByRole('link', { name: /^Tickets/ })).toHaveCount(0);
   await page.getByRole('radio', { name: /^Approval/ }).click();
   await page.getByRole('button', { name: 'GST invoice download for B2B orders', exact: true }).click();
-  const drawer = page.locator('.drawer');
   await expect(drawer.getByRole('heading', { name: 'GST invoice download for B2B orders' })).toBeVisible();
   await expect(drawer.locator('.helpdesk-filed-fields')).toContainText('The sales team requests invoices manually.');
   await drawer.getByRole('textbox', { name: 'Write a message', exact: true }).fill('Is this for every B2B order, or only GST-registered customers?');
@@ -1329,9 +1331,9 @@ test('someone from another team raises a request, a project manager forwards it,
 
   // The requester sees the question and the new step, never the note for the tech lead. They answer in the comments.
   await chooseOption(page, viewAs, 'Priya Kapoor · Sales team lead');
-  await expect(card).toContainText('With tech lead');
-  await expect(card.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
-  await card.getByRole('button', { name: 'Details', exact: true }).click();
+  await expect(row).toContainText('With Tech');
+  await row.getByRole('button', { name: 'GST invoice download for B2B orders' }).click();
+  await expect(drawer.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
   await expect(drawer.locator('.comment')).toHaveCount(1);
   await expect(drawer).not.toContainText('Finance confirmed.');
   await expect(drawer.getByRole('switch')).toHaveCount(0);
@@ -1361,11 +1363,11 @@ test('someone from another team raises a request, a project manager forwards it,
   await expect(page.locator('.detail-fact-request')).toContainText('Priya Kapoor');
   await page.keyboard.press('Escape');
   await chooseOption(page, viewAs, 'Priya Kapoor · Sales team lead');
-  const followed = page.locator('.tech-request-card').filter({ hasText: 'GST invoice download for B2B orders' });
-  await expect(followed).toContainText('Assigned');
-  await expect(followed).toContainText('Aarav Mehta has the work.');
-  await expect(followed).toContainText('Aarav starts on Monday.');
-  await expect(followed.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+  await expect(row).toContainText('Assigned');
+  await expect(row).toContainText('Aarav Mehta');
+  await row.getByRole('button', { name: 'GST invoice download for B2B orders' }).click();
+  await expect(drawer).toContainText('Aarav starts on Monday.');
+  await expect(drawer.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
 
@@ -1387,17 +1389,20 @@ test('a new feature requires the specified answers and shows them in the saved t
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Expected impact' }), 'Time saved');
   await raise.click();
   await expect(dialog).toBeHidden();
-  const card = page.locator('.tech-request-card').filter({ hasText: 'Add a delivery date filter' });
-  await card.getByRole('button', { name: 'Details', exact: true }).click();
+  const ticket = page.getByRole('button', { name: 'Add a delivery date filter', exact: true });
+  const filter = page.getByRole('combobox', { name: 'Filter by ticket category' });
+  await chooseOption(page, filter, 'Query');
+  await expect(ticket).toHaveCount(0);
+  await chooseOption(page, filter, 'Request');
+  await ticket.click();
   const details = page.locator('.drawer .helpdesk-filed-fields');
   await expect(details).toContainText('New filter, column or field');
   await expect(details).toContainText('Time saved');
   await page.keyboard.press('Escape');
-  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  await ticket.click();
+  await page.locator('.drawer').getByRole('button', { name: 'Edit', exact: true }).click();
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Expected impact' }), 'Customer experience');
   await dialog.getByRole('button', { name: 'Save changes' }).click();
-  await expect(dialog).toBeHidden();
-  await card.getByRole('button', { name: 'Details', exact: true }).click();
   await expect(details).toContainText('Customer experience');
 });
 
@@ -1415,14 +1420,20 @@ test('the tech lead declines a forwarded request with a reason, and a requester 
   await expect(pixel).toContainText('The pixel is already on every page through Tag Manager.');
 
   await chooseOption(page, viewAs, 'Neha Joshi · Digital marketing team lead');
-  const declined = page.locator('.tech-request-card').filter({ hasText: 'Add the Meta pixel to the new landing page' });
+  const declined = page.getByRole('row').filter({ hasText: 'Add the Meta pixel to the new landing page' });
+  await expect(declined).toHaveCount(0);
+  await page.getByRole('radio', { name: /^Closed/ }).click();
   await expect(declined).toContainText('Declined');
-  await expect(declined).toContainText('Why it was declined: The pixel is already on every page through Tag Manager.');
+  await declined.getByRole('button', { name: 'Add the Meta pixel to the new landing page', exact: true }).click();
+  const drawer = page.locator('.drawer');
+  await expect(drawer).toContainText('The pixel is already on every page through Tag Manager.');
+  await closeDrawer(page);
 
   await chooseOption(page, viewAs, 'Priya Kapoor · Sales team lead');
-  const waiting = page.locator('.tech-request-card').filter({ hasText: 'Bulk order form for corporate gifting' });
-  await waiting.getByRole('button', { name: 'Withdraw', exact: true }).click();
-  await waiting.getByRole('button', { name: 'Withdraw', exact: true }).click();
+  const waiting = page.getByRole('row').filter({ hasText: 'Bulk order form for corporate gifting' });
+  await waiting.getByRole('button', { name: 'Bulk order form for corporate gifting', exact: true }).click();
+  await drawer.getByRole('button', { name: 'Withdraw', exact: true }).click();
+  await drawer.getByRole('button', { name: 'Withdraw', exact: true }).click();
   await expect(waiting).toHaveCount(0);
   expect((await readDemoData(page)).techRequests.some(request => request.title === 'Bulk order form for corporate gifting')).toBe(false);
 });
@@ -1494,7 +1505,7 @@ test('the tech lead creates a team and adds its members, who raise requests and 
 
   // The team lead sees what their teammate raised, under their team's requests.
   await chooseOption(page, viewAs, 'Sneha Pillai · Customer support team lead');
-  await expect(page.locator('.tech-request-card').filter({ hasText: 'Coupon field rejects valid codes' })).toContainText('Farah Ali');
+  await expect(page.getByRole('row').filter({ hasText: 'Coupon field rejects valid codes' })).toContainText('Farah Ali');
 
   // Something broken starts as a bug, and an urgent one is critical. The tech lead can assign it before a project manager reviews it.
   await chooseOption(page, viewAs, 'Rohan Desai · Admin');
@@ -1720,8 +1731,8 @@ test('a project manager writes a plan and sends it, and the team member confirms
   const viewAs = page.getByRole('combobox', { name: 'View the demo as', exact: true });
   const drawer = page.locator('.drawer');
   await chooseOption(page, viewAs, 'Kavya Menon · Product manager');
-  await page.getByRole('radio', { name: /^With tech lead/ }).click();
-  await page.locator('.tech-request-card').filter({ hasText: 'Add the Meta pixel' }).getByRole('button', { name: 'Details', exact: true }).click();
+  await page.getByRole('radio', { name: /^With Tech/ }).click();
+  await page.getByRole('button', { name: 'Add the Meta pixel to the new landing page', exact: true }).click();
   const plan = drawer.locator('.plan-section');
   await plan.getByRole('button', { name: 'Write a plan', exact: true }).click();
   await plan.getByRole('textbox', { name: 'Feature 1', exact: true }).fill('Meta pixel on the landing page');
@@ -1737,14 +1748,14 @@ test('a project manager writes a plan and sends it, and the team member confirms
   // A draft stays with the tech side.
   await closeDrawer(page);
   await chooseOption(page, viewAs, 'Neha Joshi · Digital marketing team lead');
-  await page.locator('.tech-request-card').filter({ hasText: 'Add the Meta pixel' }).getByRole('button', { name: 'Details', exact: true }).click();
+  await page.getByRole('button', { name: 'Add the Meta pixel to the new landing page', exact: true }).click();
   await expect(drawer.locator('.plan-section')).toHaveCount(0);
   await closeDrawer(page);
 
   // Sent, it becomes version 1, with a message, in the plan and in the conversation.
   await chooseOption(page, viewAs, 'Kavya Menon · Product manager');
-  await page.getByRole('radio', { name: /^With tech lead/ }).click();
-  await page.locator('.tech-request-card').filter({ hasText: 'Add the Meta pixel' }).getByRole('button', { name: 'Details', exact: true }).click();
+  await page.getByRole('radio', { name: /^With Tech/ }).click();
+  await page.getByRole('button', { name: 'Add the Meta pixel to the new landing page', exact: true }).click();
   await plan.getByRole('button', { name: 'Edit plan', exact: true }).click();
   await plan.getByRole('button', { name: 'Send to Neha', exact: true }).click();
   await plan.getByRole('textbox', { name: 'Message for Neha', exact: true }).fill('Please check the go-live date.');
@@ -1756,7 +1767,7 @@ test('a project manager writes a plan and sends it, and the team member confirms
 
   // The team member reads it and confirms it. Both sides see it confirmed.
   await chooseOption(page, viewAs, 'Neha Joshi · Digital marketing team lead');
-  await page.locator('.tech-request-card').filter({ hasText: 'Add the Meta pixel' }).getByRole('button', { name: 'Details', exact: true }).click();
+  await page.getByRole('button', { name: 'Add the Meta pixel to the new landing page', exact: true }).click();
   await expect(plan.locator('.plan-view')).toContainText('Live on the landing page');
   await expect(drawer.locator('.conversation-plan')).toContainText('Please check the go-live date.');
   await plan.getByRole('button', { name: 'Looks good', exact: true }).click();
@@ -1764,8 +1775,8 @@ test('a project manager writes a plan and sends it, and the team member confirms
   await expect(drawer.locator('.conversation')).toContainText('confirmed version 1 of the plan');
   await closeDrawer(page);
   await chooseOption(page, viewAs, 'Kavya Menon · Product manager');
-  await page.getByRole('radio', { name: /^With tech lead/ }).click();
-  await page.locator('.tech-request-card').filter({ hasText: 'Add the Meta pixel' }).getByRole('button', { name: 'Details', exact: true }).click();
+  await page.getByRole('radio', { name: /^With Tech/ }).click();
+  await page.getByRole('button', { name: 'Add the Meta pixel to the new landing page', exact: true }).click();
   await expect(plan.locator('.plan-status')).toContainText('Neha confirmed it');
   await closeDrawer(page);
 

@@ -68,7 +68,7 @@ const NAV: { label: string; pages: PageLink[] }[] = [
 function headings(page: string, data: DashboardData, brief: string): { title: string; description: string } {
   const admin = leadsWork(data.currentUser);
   if (data.currentUser.role === 'requester') {
-    const intro = 'Ask. Request. Report. Follow your team’s tickets here.';
+    const intro = 'Follow tickets raised by you and your team.';
     return page === 'account' ? { title: 'My account', description: 'Your profile and sign-in.' }
       : { title: page === 'requests' ? 'My tickets' : greeting(data.currentUser.name, new Date(), data.settings.timezone), description: intro };
   }
@@ -337,7 +337,7 @@ export function Workspace({ initialData, children }: { initialData: DashboardDat
           ? <Panel><EmptyState title="This page is for the tech team" description={isRequester ? 'Raise a ticket, and follow it on My tickets.' : 'Review requests from other teams on Requests.'} action={<Button variant="outline" asChild><Link href={routeFor(data, 'requests')}>{isRequester ? 'Go to my tickets' : 'Go to requests'}<ArrowRight data-icon="inline-end" /></Link></Button>} /></Panel>
           : <Panel><EmptyState title={['people', 'other-teams', 'activity'].includes(page) ? 'This page is for admins' : 'This page is for the tech lead'} description="Every page you can use is in the menu." action={<Button variant="outline" asChild><Link href={routeFor(data, 'dashboard')}>Go to my overview<ArrowRight data-icon="inline-end" /></Link></Button>} /></Panel>
         : isRequester ? <>
-          {(page === 'dashboard' || page === 'requests') && <MyRequests data={data} onRaise={raiseRequest} onOpen={openRequest} onEdit={editRequest} mutate={mutate} busy={busy} />}
+          {(page === 'dashboard' || page === 'requests') && <MyRequests key={data.currentUser.id} data={data} onOpen={openRequest} />}
           {page === 'account' && <Account data={data} mutate={mutate} busy={busy} />}
         </> : isManager ? <>
           {(page === 'dashboard' || page === 'requests') && <RequestInbox key={`${data.currentUser.role}?${listQuery}`} data={data} onOpen={openRequest} onAct={actOnRequest} onOpenItem={openItem} busy={busy} />}

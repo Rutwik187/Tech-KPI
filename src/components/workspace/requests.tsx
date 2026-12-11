@@ -5,7 +5,7 @@ import Link from 'next/link';
 import clsx from 'clsx';
 import { toast } from 'sonner';
 import { useSearchParams } from 'next/navigation';
-import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CheckCheck, CircleHelp, Clock3, Download, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Ticket, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
+import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CircleHelp, Clock3, Download, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Ticket, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
 import type { DashboardData, Member, RequestCategory, RequestComment, RequestEvent, RequestPlan, TechRequest, WorkItem } from '@/lib/types';
 import { catalogueToolForProject, legacyCategory, needsDepartmentReview, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
 import { canFastTrackChange, detailPrompt, EXPECTED_IMPACTS, filedAnswers, FULLY_BLOCKED, needsCostApproval, sameTicketAnswers, ticketFields, validateTicketAnswers, type TicketAnswers } from '@/lib/helpdesk-form';
@@ -60,8 +60,8 @@ export function TeamTag({ data, id, name = true }: { data: DashboardData; id: st
   const team = findDepartment(data, id);
   return <span className="team-tag" style={{ '--team-hue': teamHue(data, id) } as CSSProperties}><i aria-hidden="true" />{name && (team?.name ?? 'Former team')}</span>;
 }
-export function StageBadge({ stage }: { stage: RequestStage }) {
-  return <Badge variant="outline" className={clsx('stage-badge', `stage-${stage}`)}><i aria-hidden="true" />{stageLabels[stage]}</Badge>;
+export function StageBadge({ stage, label = stageLabels[stage] }: { stage: RequestStage; label?: string }) {
+  return <Badge variant="outline" className={clsx('stage-badge', `stage-${stage}`)}><i aria-hidden="true" />{label}</Badge>;
 }
 /** Someone named on a request appears with their avatar, even when this person sees no one else's profile. */
 function personOf(data: DashboardData, id: string, name: string, role: Member['role'] = 'requester'): Member {
@@ -206,69 +206,89 @@ function TechRequestCard({ data, request, showRequester, onOpen, actions, childr
   </article>;
 }
 
-function HowRequestsWork({ onRaise }: { onRaise: () => void }) {
-  return <Panel title="Ask. Request. Report." action={<Button size="lg" onClick={onRaise}><Plus data-icon="inline-start" />Raise a ticket</Button>}>
-    <p>Product answers questions and reviews requests for new features, tools, and changes. Tech handles problems, access, accounts, and data.</p>
-  </Panel>;
+function requesterTicketStatus(request: TechRequest, stage: RequestStage) {
+  if (stage === 'with_pm' && request.intake?.category === 'request') {
+    if (!request.productApprovedAt) return 'In approval';
+    if (!request.sharedPlan) return 'Being planned';
+    return request.sharedPlan.confirmedAt ? 'Plan confirmed' : 'Plan shared · your review';
+  }
+  if (stage === 'with_lead') return 'With Tech';
+  if (stage === 'in_progress' && request.intake?.category === 'complaint') return 'Being fixed';
+  return stageLabels[stage];
 }
 
-type MyRequestsProps = { data: DashboardData; onRaise: () => void; onOpen: OpenRequest; onEdit: (request: TechRequest) => void; mutate: MutationFn; busy: boolean };
+function requesterTicketOwner(data: DashboardData, request: TechRequest, stage: RequestStage) {
+  if (stage === 'answered') return request.requesterId === data.currentUser.id ? 'Your review' : `${request.requesterName}’s review`;
+  if (stage === 'waiting_approval') {
+    const department = findDepartment(data, request.approvalDepartmentId);
+    return department ? `${department.name} team lead` : 'Owning team lead';
+  }
+  if (stage === 'with_pm') {
+    if (request.sharedPlan && !request.sharedPlan.confirmedAt) return request.requesterId === data.currentUser.id ? 'Your review' : `${request.requesterName}’s review`;
+    return 'Product manager';
+  }
+  return requestWork(data, request)?.assigneeName ?? 'Tech lead';
+}
 
-/**
- * A requester's home: their team's requests, their own among them, with where each one is. Everyone raises requests for their
- * own team only, so one list serves the whole team. A teammate's request names who raised it; your own does not.
- */
-export function MyRequests({ data, onRaise, onOpen, onEdit, mutate, busy }: MyRequestsProps) {
+function requesterTicketClosedAt(data: DashboardData, request: TechRequest, stage: RequestStage) {
+  if (stage === 'done') return requestWork(data, request)?.doneAt;
+  if (stage === 'declined') return request.reviewedAt;
+  return request.history.findLast(event => event.action === 'tech_request.closed')?.createdAt;
+}
+
+export function MyRequests({ data, onOpen }: { data: DashboardData; onOpen: OpenRequest }) {
   const me = data.currentUser;
-  const team = findDepartment(data, me.departmentId);
-  const [withdrawing, setWithdrawing] = useState<string | null>(null);
+  const [tab, setTab] = useState<'open' | 'closed'>('open');
   const [categoryFilter, setCategoryFilter] = useState('all');
-  // The server sends a requester their own and their team's requests, and nothing else.
   const approvals = data.techRequests.filter(request => requestPermissions(data, request).departmentApproval);
-  const teamTickets = data.techRequests.filter(request => request.departmentId === me.departmentId || request.requesterId === me.id);
-  const shown = teamTickets.filter(request => categoryFilter === 'all' || request.intake?.category === categoryFilter);
-  const stageOf = (request: TechRequest) => requestStage(data, request);
-  const open = shown.filter(r => OPEN_STAGES.includes(stageOf(r))).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const closed = shown.filter(r => !OPEN_STAGES.includes(stageOf(r))).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const count = (stages: RequestStage[]) => shown.filter(r => stages.includes(stageOf(r))).length;
-
-  const card = (request: TechRequest) => {
-    const own = request.requesterId === me.id;
-    const editable = requestPermissions(data, request).change;
-    const stage = stageOf(request);
-    return <TechRequestCard key={request.id} data={data} request={request} showRequester={!own} onOpen={onOpen}
-      actions={editable ? withdrawing === request.id
-        ? <span className="confirm-inline"><span>Withdraw this request?</span><Button size="sm" variant="destructive" disabled={busy} onClick={async () => { if (await mutate({ action: 'withdrawTechRequest', id: request.id }, 'Request withdrawn')) setWithdrawing(null); }}>Withdraw</Button><Button size="sm" variant="ghost" onClick={() => setWithdrawing(null)}>Keep</Button></span>
-        : <><Button variant="ghost" size="sm" onClick={() => setWithdrawing(request.id)}>Withdraw</Button><Button variant="outline" size="sm" onClick={() => onEdit(request)}><Pencil data-icon="inline-start" />Edit</Button></>
-        : undefined}>
-      {stage !== 'declined' && <RequestProgress data={data} request={request} />}
-    </TechRequestCard>;
-  };
+  const tickets = data.techRequests.filter(request => request.departmentId === me.departmentId || request.requesterId === me.id)
+    .map(request => {
+      const stage = requestStage(data, request);
+      const category = request.intake?.category ?? (request.category === 'problem' ? 'complaint' : 'request');
+      return { request, stage, category, closed: !OPEN_STAGES.includes(stage), closedAt: requesterTicketClosedAt(data, request, stage) };
+    });
+  const filtered = tickets.filter(ticket => categoryFilter === 'all' || ticket.category === categoryFilter);
+  const closedCount = filtered.filter(ticket => ticket.closed).length;
+  const shown = filtered.filter(ticket => ticket.closed === (tab === 'closed')).sort((a, b) => tab === 'open'
+    ? b.request.createdAt.localeCompare(a.request.createdAt)
+    : (b.closedAt ?? b.request.updatedAt).localeCompare(a.closedAt ?? a.request.updatedAt));
 
   return <>
     {approvals.length > 0 && <Panel title="Department approvals" count={approvals.length}>
       <div className="request-list">{approvals.map(request => <TechRequestCard key={request.id} data={data} request={request} showRequester onOpen={onOpen} />)}</div>
     </Panel>}
-    {teamTickets.length === 0 && <HowRequestsWork onRaise={onRaise} />}
-    {teamTickets.length > 0 && <FormSelect aria-label="Filter by ticket category" value={categoryFilter} onValueChange={setCategoryFilter}>
-      <option value="all">All categories</option>
-      {Object.entries(ticketCategories).map(([key, category]) => <option key={key} value={key}>{category.label}</option>)}
-    </FormSelect>}
-    {shown.length > 0 && <div className="team-overview-strip request-strip">
-      <div><span className="mini-metric-icon"><Hourglass /></span><strong>{count(['with_pm', 'with_lead'])}</strong><span>being reviewed</span></div>
-      <div><span className="mini-metric-icon"><Clock3 /></span><strong>{count(['assigned', 'in_progress', 'checking'])}</strong><span>with a developer</span></div>
-      <div><span className="mini-metric-icon"><CheckCheck /></span><strong>{count(['done'])}</strong><span>done</span></div>
-    </div>}
-    {teamTickets.length > 0 && <>
-      <Panel title={team ? `Open in ${team.name}` : 'Open'} count={open.length}>
-        {open.length
-          ? <div className="request-list">{open.map(card)}</div>
-          : <EmptyState compact title="Nothing open" description={categoryFilter === 'all' ? 'There are no open tickets for your team.' : 'There are no open tickets in this category.'} action={<Button variant="outline" onClick={onRaise}><Plus data-icon="inline-start" />Raise a ticket</Button>} />}
-      </Panel>
-      {closed.length > 0 && <Panel title="Closed" count={closed.length}>
-        <div className="request-list">{closed.map(card)}</div>
-      </Panel>}
-    </>}
+    <Card className="work-list-panel my-tickets-panel">
+      <div className="work-list-tabs my-tickets-toolbar">
+        <ToggleGroup type="single" value={tab} onValueChange={value => { if (value) setTab(value as typeof tab); }} className="status-tabs" aria-label="Filter by ticket status">
+          <ToggleGroupItem value="open">Open<span className="tab-count">{filtered.length - closedCount}</span></ToggleGroupItem>
+          <ToggleGroupItem value="closed">Closed<span className="tab-count">{closedCount}</span></ToggleGroupItem>
+        </ToggleGroup>
+        <FormSelect aria-label="Filter by ticket category" value={categoryFilter} onValueChange={setCategoryFilter}>
+          <option value="all">All categories</option>
+          {Object.entries(ticketCategories).map(([key, category]) => <option key={key} value={key}>{category.label}</option>)}
+        </FormSelect>
+      </div>
+      {shown.length ? <div className="product-queue-scroll my-tickets-scroll" role="region" aria-label="Tickets" tabIndex={0}>
+        <table className="product-queue-table my-tickets-table">
+          <thead><tr>{['Ticket', 'Type', 'Priority', 'Status', tab === 'open' ? 'With' : 'Closed'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+          <tbody>{shown.map(({ request, category, stage, closedAt }) => <tr key={request.id}>
+            <th scope="row">
+              <small className="my-ticket-meta"><span className="item-key">{request.key}</span><span>{when(data, request.createdAt)}</span>
+                {request.requesterId !== me.id && <span>{request.requesterName}</span>}</small>
+              <button type="button" className="product-ticket-link" onClick={() => onOpen(request)}>{request.title}</button>
+            </th>
+            <td><Badge variant="secondary" className={`my-ticket-category my-ticket-category-${category}`}>{ticketCategories[category].label}</Badge>
+              <small>{request.intake?.label ?? categoryLabel(request.category)}</small></td>
+            <td><Badge variant="secondary">{TICKET_PRIORITIES.find(option => option.value === request.priority)?.label.split(' · ')[0]}</Badge></td>
+            <td><StageBadge stage={stage} label={requesterTicketStatus(request, stage)} /></td>
+            <td className="my-ticket-owner">{tab === 'open'
+              ? requesterTicketOwner(data, request, stage)
+              : closedAt ? <time dateTime={closedAt}>{displayDate(dateKey(closedAt, data.settings.timezone))}</time> : '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <EmptyState compact title={tab === 'open' ? 'No open tickets' : 'No closed tickets'}
+        description={categoryFilter !== 'all' ? 'Choose another category to see more tickets.' : tab === 'open' ? 'Tickets raised by you or your team appear here.' : 'Completed and declined tickets appear here.'} />}
+    </Card>
   </>;
 }
 
