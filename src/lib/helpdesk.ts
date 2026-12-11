@@ -43,6 +43,8 @@ export const defaultTicketTypes: TicketType[] = [
   { key: 'c_bug', category: 'complaint', label: 'Something is broken', help: 'Report an error or a feature that stopped working.', queue: 'tech', active: true },
   { key: 'c_data', category: 'complaint', label: 'Wrong data', help: 'Report missing or incorrect data.', queue: 'tech', active: true },
   { key: 'c_performance', category: 'complaint', label: 'Slow or down', help: 'Report a tool that is slow or unavailable.', queue: 'tech', active: true },
+  { key: 'c_login', category: 'complaint', label: "Can't log in", help: 'Sign-in fails or keeps looping.', queue: 'tech', active: true },
+  { key: 'c_access', category: 'complaint', label: 'Access denied', help: 'You had access before and are now blocked.', queue: 'tech', active: true },
   { key: 'c_other', category: 'complaint', label: 'Other problem', help: 'Report another problem with a tool.', queue: 'tech', active: true },
 ];
 
@@ -52,7 +54,10 @@ export const legacyTicketTypes: Record<RequestCategory, string> = {
 };
 
 export function ticketTypes(settings: Pick<Settings, 'ticketTypes'>) {
-  return settings.ticketTypes ?? defaultTicketTypes;
+  if (!settings.ticketTypes) return defaultTicketTypes;
+  const newComplaints = defaultTicketTypes.filter(type => ['c_login', 'c_access'].includes(type.key)
+    && !settings.ticketTypes?.some(saved => saved.key === type.key));
+  return [...settings.ticketTypes, ...newComplaints];
 }
 
 export function legacyCategory(type: TicketType): RequestCategory {

@@ -7,6 +7,7 @@ import type { DashboardData, DueDateRequest, Member, RequestComment, RequestEven
 import { withDefaults } from "./default-settings";
 import { memberRole, requireSession } from "./authz";
 import { isOrgAdmin, leadsWork, manageableRoles } from "@/lib/permissions";
+import { hidePersonalAnswers } from "@/lib/helpdesk-form";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 
 type ItemRow = typeof workItems.$inferSelect;
@@ -54,7 +55,7 @@ const HIDDEN_EVENTS = new Set(["tech_request.commented", "tech_request.comment_r
  * Requests with their requester's name, the work they became, their comments, their history, and how many files they have.
  * New ones come first, then the newest. A requester gets public comments only, and history without tech-side notes.
  */
-async function loadTechRequests(where: SQL | undefined, limit: number, viewer: Role): Promise<TechRequest[]> {
+async function loadTechRequests(where: SQL | undefined, limit: number, viewer: Role, viewerId?: string): Promise<TechRequest[]> {
   const rows = await db.select({ request: techRequests, requesterName: user.name, item: workItems, assigneeName: assignee.name })
     .from(techRequests).innerJoin(user, eq(user.id, techRequests.requesterId))
     .leftJoin(workItems, eq(workItems.id, techRequests.itemId)).leftJoin(assignee, eq(assignee.id, workItems.assigneeId))
@@ -97,7 +98,7 @@ async function loadTechRequests(where: SQL | undefined, limit: number, viewer: R
     id: request.id, key: `REQ-${String(request.sequence).padStart(3, "0")}`, requesterId: request.requesterId, requesterName, departmentId: request.departmentId,
     title: request.title, description: request.description, category: request.category, tool: request.tool, priority: request.priority, neededBy: request.neededBy,
     toolId: request.toolId, approvalDepartmentId: request.approvalDepartmentId, departmentApprovedAt: request.departmentApprovedAt?.toISOString() ?? null,
-    intake: request.intake, queueOwnerId: request.queueOwnerId, productApprovedAt: request.productApprovedAt?.toISOString() ?? null,
+    intake: requester && request.requesterId !== viewerId ? hidePersonalAnswers(request.intake) : request.intake, queueOwnerId: request.queueOwnerId, productApprovedAt: request.productApprovedAt?.toISOString() ?? null,
     status: request.status, forwardedById: request.forwardedById, forwardedAt: request.forwardedAt?.toISOString() ?? null,
     reviewedById: request.reviewedById, reviewedAt: request.reviewedAt?.toISOString() ?? null, reviewNote: request.reviewNote,
     itemId: request.itemId, createdAt: request.createdAt.toISOString(), updatedAt: request.updatedAt.toISOString(),
@@ -132,7 +133,7 @@ async function loadRequesterData(currentUser: Member): Promise<DashboardData> {
     loadDepartments(),
     db.select().from(settings).where(eq(settings.id, 1)),
     loadTechRequests(or(eq(techRequests.requesterId, currentUser.id), currentUser.departmentId ? eq(techRequests.departmentId, currentUser.departmentId) : undefined,
-      currentUser.isTeamLead && currentUser.departmentId ? and(eq(techRequests.approvalDepartmentId, currentUser.departmentId), eq(techRequests.status, "new"), sql`${techRequests.departmentApprovedAt} IS NULL`) : undefined), 300, "requester"),
+      currentUser.isTeamLead && currentUser.departmentId ? and(eq(techRequests.approvalDepartmentId, currentUser.departmentId), eq(techRequests.status, "new"), sql`${techRequests.departmentApprovedAt} IS NULL`) : undefined), 300, "requester", currentUser.id),
     noProjectManager(),
     db.select({ id: projects.id, name: projects.name }).from(projects)
       .where(and(eq(projects.isArchived, false), eq(projects.isAdhoc, false))).orderBy(asc(projects.name)),

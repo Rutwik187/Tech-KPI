@@ -1279,7 +1279,13 @@ test('someone from another team raises a request, a project manager forwards it,
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Request type' }), 'Change or enhancement');
   await expect(dialog.getByRole('status')).toHaveText('Product manager');
   await expect(dialog.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Invoice download for B2B orders');
-  await dialog.getByRole('textbox', { name: 'Details', exact: true }).fill('B2B customers need a GST invoice PDF on the order page. Sample: https://example.com/sample-invoice');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'What do you want to change?' }), 'Filter, column or field');
+  await dialog.getByRole('textbox', { name: 'Which page or screen?' }).fill('B2B order page');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Size of change' }), 'Small (text, label, one field)');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Who is affected?' }), 'Customers');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Expected impact' }), 'Time saved');
+  await dialog.getByRole('textbox', { name: 'How it works now' }).fill('The sales team requests invoices manually.');
+  await dialog.getByRole('textbox', { name: 'How it should work' }).fill('B2B customers need a GST invoice PDF on the order page. Sample: https://example.com/sample-invoice');
   await expect(dialog.getByRole('combobox', { name: 'Team', exact: true })).toHaveCount(0);
   await expect(dialog.locator('.request-team-fact')).toContainText('Sales');
   await expect(dialog.getByRole('combobox', { name: 'Priority', exact: true })).toHaveText('P3 · Medium');
@@ -1305,6 +1311,7 @@ test('someone from another team raises a request, a project manager forwards it,
   await page.getByRole('button', { name: 'GST invoice download for B2B orders', exact: true }).click();
   const drawer = page.locator('.drawer');
   await expect(drawer.getByRole('heading', { name: 'GST invoice download for B2B orders' })).toBeVisible();
+  await expect(drawer.locator('.helpdesk-filed-fields')).toContainText('The sales team requests invoices manually.');
   await drawer.getByRole('textbox', { name: 'Write a message', exact: true }).fill('Is this for every B2B order, or only GST-registered customers?');
   await drawer.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(drawer.locator('.comment')).toContainText('only GST-registered customers?');
@@ -1360,6 +1367,38 @@ test('someone from another team raises a request, a project manager forwards it,
   await expect(followed).toContainText('Aarav starts on Monday.');
   await expect(followed.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
   expect(pageErrors).toEqual([]);
+});
+
+test('a new feature requires the specified answers and shows them in the saved ticket', async ({ page }) => {
+  await openDemo(page, 'requests');
+  await chooseOption(page, page.getByRole('combobox', { name: 'View the demo as' }), 'Priya Kapoor · Sales team lead');
+  await page.getByRole('button', { name: 'Raise a ticket', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^Request/ }).click();
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Request type' }), 'New feature');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Which project or tool?' }), 'Commerce');
+  await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Add a delivery date filter');
+  await dialog.getByRole('textbox', { name: 'Problem or goal' }).fill('Let the sales team find orders due for delivery this week.');
+  const raise = dialog.getByRole('button', { name: 'Raise ticket', exact: true });
+  await expect(raise).toBeDisabled();
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Feature type' }), 'New filter, column or field');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Who will use it?' }), 'My team');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'How often will it be used?' }), 'Daily');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Expected impact' }), 'Time saved');
+  await raise.click();
+  await expect(dialog).toBeHidden();
+  const card = page.locator('.tech-request-card').filter({ hasText: 'Add a delivery date filter' });
+  await card.getByRole('button', { name: 'Details', exact: true }).click();
+  const details = page.locator('.drawer .helpdesk-filed-fields');
+  await expect(details).toContainText('New filter, column or field');
+  await expect(details).toContainText('Time saved');
+  await page.keyboard.press('Escape');
+  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Expected impact' }), 'Customer experience');
+  await dialog.getByRole('button', { name: 'Save changes' }).click();
+  await expect(dialog).toBeHidden();
+  await card.getByRole('button', { name: 'Details', exact: true }).click();
+  await expect(details).toContainText('Customer experience');
 });
 
 test('the tech lead declines a forwarded request with a reason, and a requester withdraws one that waits', async ({ page }) => {
@@ -1446,6 +1485,7 @@ test('the tech lead creates a team and adds its members, who raise requests and 
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Which project or tool?' }), 'Other');
   await dialog.getByRole('textbox', { name: 'Project or tool name' }).fill('Checkout');
   await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Coupon field rejects valid codes');
+  await dialog.getByRole('textbox', { name: 'Which page or screen?' }).fill('Apply coupon at checkout');
   await dialog.getByRole('textbox', { name: 'What happened?' }).fill('Since this morning, WELCOME10 shows as invalid at checkout on mobile.');
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Is your work blocked?' }), 'Fully blocked');
   await expect(dialog.getByRole('combobox', { name: 'Priority' })).toHaveText('P1 · Critical');

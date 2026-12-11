@@ -348,7 +348,8 @@ async function main() {
     const requesterStart: DashboardData = await (await call("/api/data", requesterCookie)).json();
     assert.equal(requesterStart.currentUser.role, "requester"); assert.equal(requesterStart.items.length, 0); assert.equal(requesterStart.members.length, 1);
     assert.equal(requesterStart.projects.length, 0); assert.equal(requesterStart.activities.length, 0); assert(requesterStart.departments.some((team) => team.id === requestTeam.id)); checks += 6;
-    const teamAsk = { title: `${trace}-request`, description: "A bulk order form for corporate gifting, please.", subtype: "r_data", priority: "high", neededBy: "2099-12-01", departmentId: requestTeam.id };
+    const teamAsk = { title: `${trace}-request`, description: "A bulk order form for corporate gifting, please.", subtype: "r_data", priority: "high", neededBy: "2099-12-01", departmentId: requestTeam.id, projectId: project.id,
+      answers: { dataType: "Orders", period: "Last 7 days", detailLevel: "By day", channels: ["Website"], format: "CSV", recurrence: "One-time" } };
     await mutate(adminCookie, { action: "createTechRequest", ...teamAsk }, 403);
     await mutate(developerCookie, { action: "createTechRequest", ...teamAsk }, 403);
     // Without a team, nobody raises requests: an admin sets the team first. Then requests always go to that team.
@@ -390,7 +391,7 @@ async function main() {
     const assignedRequest = adminView.techRequests.find((request) => request.id === raised.id)!;
     const fromRequest = adminView.items.find((item) => item.id === assignedRequest.itemId)!;
     assert.equal(assignedRequest.status, "assigned"); assert.equal(fromRequest.assigneeId, member.id); assert.equal(fromRequest.estimateHours, 4);
-    assert.equal(fromRequest.description, teamAsk.description); assert.equal(fromRequest.priority, "high"); assert.equal(fromRequest.phaseId, buildPhase.id); checks += 6;
+    assert(fromRequest.description.startsWith(teamAsk.description)); assert(fromRequest.description.includes("Data type: Orders")); assert.equal(fromRequest.priority, "high"); assert.equal(fromRequest.phaseId, buildPhase.id); checks += 6;
     assert(adminView.activities.some((event) => event.entityId === fromRequest.id && event.payload.techRequestId === raised.id)); checks++;
     await mutate(adminCookie, { action: "assignTechRequest", id: raised.id, type: "task", assigneeId: member.id, title: `${trace}-twice`, estimateHours: 1 }, 409);
     await mutate(adminCookie, { action: "declineTechRequest", id: raised.id, reason: "Too late to decline" }, 409);
@@ -443,8 +444,8 @@ async function main() {
     assert(!requesterView.techRequests.some((request) => request.id === toWithdraw.id)); checks++;
     // Something broken becomes a bug with a fix-by time instead of an estimate.
     // A complaint goes straight to Tech. It cannot be raised without naming the system.
-    await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, title: `${trace}-broken`, subtype: "c_bug" }, 400);
-    requesterView = await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, title: `${trace}-broken`, subtype: "c_bug", tool: "Shopify" });
+    await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, title: `${trace}-broken`, subtype: "c_bug", projectId: undefined, answers: { page: "Checkout", blocked: "Fully blocked" } }, 400);
+    requesterView = await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, title: `${trace}-broken`, subtype: "c_bug", tool: "Shopify", projectId: undefined, answers: { page: "Checkout", blocked: "Fully blocked" } });
     const broken = requesterView.techRequests.find((request) => request.title === `${trace}-broken`)!; ids.add(broken.id);
     await mutate(requesterCookie, { action: "updateTechRequest", id: broken.id, patch: { category: "feature" } }, 400);
     adminView = await mutate(adminCookie, { action: "assignTechRequest", id: broken.id, type: "bug", assigneeId: member.id, title: `${trace}-broken-bug`, projectId: project.id, severity: "critical" });
@@ -467,7 +468,8 @@ async function main() {
     assert.equal(managerView.projects.length, 0); assert.equal(managerView.activities.length, 0); assert(!managerView.techRequests.some((request) => request.id === toDecline.id)); checks += 6;
     await call("/requests", managerCookie);
     const chosenId = randomUUID();
-    requesterView = await mutate(requesterCookie, { action: "createTechRequest", id: chosenId, ...teamAsk, title: `${trace}-flow`, subtype: "r_tool", tool: "Shopify" });
+    requesterView = await mutate(requesterCookie, { action: "createTechRequest", id: chosenId, ...teamAsk, title: `${trace}-flow`, subtype: "r_tool", tool: "Shopify", projectId: undefined,
+      answers: { toolCategory: "Automation", audience: "My team", frequency: "Daily", cost: "Yes", impact: "Time saved", hasTool: "No, suggest one" } });
     const flow = requesterView.techRequests.find((request) => request.title === `${trace}-flow`)!; ids.add(flow.id);
     assert.equal(flow.id, chosenId); assert.equal(flow.tool, "Shopify"); assert.equal(flow.category, "tool"); assert.equal(flow.status, "new"); checks += 4;
     await mutate(requesterCookie, { action: "createTechRequest", id: chosenId, ...teamAsk, title: `${trace}-same-id` }, 409);
@@ -505,7 +507,8 @@ async function main() {
     // The plan: a draft stays on the tech side; each send is the next version, which only its requester confirms.
     await mutate(adminCookie, { action: "assignTechRequest", id: flow.id, type: "task", assigneeId: member.id, title: "Blocked before approval", estimateHours: 1 }, 409);
     await mutate(managerCookie, { action: "forwardTechRequest", id: flow.id }, 409);
-    await mutate(managerCookie, { action: "approveProductRequest", id: flow.id, note: "CEO approved the proposal." });
+    await mutate(managerCookie, { action: "approveProductRequest", id: flow.id, note: "CEO approved the proposal." }, 400);
+    await mutate(managerCookie, { action: "approveProductRequest", id: flow.id, note: "CEO approved the proposal.", costApproved: true });
     await mutate(managerCookie, { action: "forwardTechRequest", id: flow.id }, 409);
     const flowPlan = { features: [{ id: "a", text: "Size chart under the size picker" }], timeline: [{ id: "t", title: "Live on shirts", date: "2099-11-20" }], notes: "Trousers come next." };
     await mutate(developerCookie, { action: "savePlan", id: flow.id, plan: flowPlan }, 403);
@@ -567,7 +570,8 @@ async function main() {
     adminView = await mutate(managerCookie, { action: "deleteRequestComment", id: managerComment.id });
     assert(!adminView.techRequests.find((request) => request.id === flow.id)!.comments.some((comment) => comment.id === managerComment.id)); checks++;
     // A project manager may decline a new request, with a reason the requester reads.
-    requesterView = await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, title: `${trace}-manager-declines`, subtype: "r_feature" });
+    await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, subtype: "r_feature", answers: {} }, 400);
+    requesterView = await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, title: `${trace}-manager-declines`, subtype: "r_feature", answers: { featureType: "Automation or alert", audience: "My team", frequency: "Daily", impact: "Time saved" } });
     const managerDeclines = requesterView.techRequests.find((request) => request.title === `${trace}-manager-declines`)!; ids.add(managerDeclines.id);
     managerView = await mutate(managerCookie, { action: "declineTechRequest", id: managerDeclines.id, reason: "Sales already has this in the CRM." });
     assert.equal(managerView.techRequests.find((request) => request.id === managerDeclines.id)?.status, "declined"); checks++;

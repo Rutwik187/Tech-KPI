@@ -33,6 +33,7 @@ const techRequestFields = {
   category: requestCategory, priority, neededBy: date.nullable(), departmentId: uuid,
   tool: z.string().trim().max(120, "Keep the tool name under 120 characters.").optional(),
 };
+const ticketAnswers = z.record(z.string().max(40), z.union([z.string().max(4000), z.array(z.string().max(240)).max(30)]));
 const subtype = z.string().regex(/^[a-z][a-z0-9_]{1,39}$/);
 const ticketType = z.object({
   key: subtype, category: z.enum(["query", "request", "complaint"]),
@@ -140,13 +141,13 @@ export const actionSchema = z.discriminatedUnion("action", [
   // Another team asks for tech work. Only requesters raise, change, and withdraw these.
   // The page may choose the new request's id, so it can attach files to it right after.
   // A request always goes to the requester's own team. Older pages still send the team, and it must be theirs.
-  z.object({ action: z.literal("createTechRequest"), id: uuid.optional(), ...techRequestFields, category: requestCategory.optional(), subtype: subtype.optional(), toolId: uuid.optional(), projectId: uuid.optional(), departmentId: uuid.optional() }).strict(),
-  z.object({ action: z.literal("updateTechRequest"), id: uuid, patch: z.object(techRequestFields).partial().strict() }).strict(),
+  z.object({ action: z.literal("createTechRequest"), id: uuid.optional(), ...techRequestFields, category: requestCategory.optional(), subtype: subtype.optional(), toolId: uuid.optional(), projectId: uuid.optional(), answers: ticketAnswers.optional(), departmentId: uuid.optional() }).strict(),
+  z.object({ action: z.literal("updateTechRequest"), id: uuid, patch: z.object(techRequestFields).partial().strict(), answers: ticketAnswers.optional() }).strict(),
   z.object({ action: z.literal("withdrawTechRequest"), id: uuid }).strict(),
   // A project manager or the tech lead corrects a request before it is assigned, forwards it, or returns it.
-  z.object({ action: z.literal("editTechRequest"), id: uuid, patch: z.object(techRequestFields).partial().strict() }).strict(),
+  z.object({ action: z.literal("editTechRequest"), id: uuid, patch: z.object(techRequestFields).partial().strict(), answers: ticketAnswers.optional() }).strict(),
   z.object({ action: z.literal("forwardTechRequest"), id: uuid, priority: priority.optional(), note: z.string().trim().max(5000).optional() }).strict(),
-  z.object({ action: z.literal("approveProductRequest"), id: uuid, note: reason.min(3), smallChange: z.boolean().optional(), priority: priority.optional() }).strict(),
+  z.object({ action: z.literal("approveProductRequest"), id: uuid, note: reason.min(3), costApproved: z.boolean().optional(), smallChange: z.boolean().optional(), priority: priority.optional() }).strict(),
   z.object({ action: z.literal("decideDepartmentApproval"), id: uuid, approved: z.boolean(), reason: reason.optional() }).strict(),
   z.object({ action: z.literal("answerQuery"), id: uuid, body: commentBody }).strict(),
   z.object({ action: z.literal("respondToAnswer"), id: uuid, accepted: z.boolean() }).strict(),

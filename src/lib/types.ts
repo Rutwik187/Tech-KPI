@@ -47,7 +47,7 @@ export interface RequestEvent { id: string; action: string; actorId: string; act
 export interface TechRequest {
   id: string; key: string; requesterId: string; requesterName: string; departmentId: string;
   title: string; description: string; category: RequestCategory; tool: string; priority: Priority; neededBy: string | null;
-  intake?: import('./helpdesk').TicketType | null;
+  intake?: import('./helpdesk-form').TicketIntake | null;
   toolId?: string | null; approvalDepartmentId?: string | null; departmentApprovedAt?: string | null;
   queueOwnerId?: string | null; productApprovedAt?: string | null;
   status: TechRequestStatus; forwardedById: string | null; forwardedAt: string | null;

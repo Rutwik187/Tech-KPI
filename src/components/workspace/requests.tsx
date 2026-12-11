@@ -8,6 +8,8 @@ import { useSearchParams } from 'next/navigation';
 import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CheckCheck, CircleHelp, Clock3, Download, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Ticket, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
 import type { DashboardData, Member, RequestCategory, RequestComment, RequestEvent, RequestPlan, TechRequest, WorkItem } from '@/lib/types';
 import { catalogueToolForProject, legacyCategory, needsDepartmentReview, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
+import { canFastTrackChange, detailPrompt, EXPECTED_IMPACTS, filedAnswers, FULLY_BLOCKED, needsCostApproval, sameTicketAnswers, ticketFields, validateTicketAnswers, type TicketAnswers } from '@/lib/helpdesk-form';
+import { HelpdeskFields } from './helpdesk-fields';
 import { isOrgAdmin, leadsWork } from '@/lib/permissions';
 import { ADHOC_PROJECT_ID } from '@/lib/project-defaults';
 import { addWorkingHours, dateKey, getWorkCalendar } from '@/lib/kpi';
@@ -319,6 +321,7 @@ function ProductQueue({ data, onOpen }: Pick<InboxProps, 'data' | 'onOpen'>) {
   const [search, setSearch] = useState(query.get('q') ?? '');
   const [type, setType] = useState('all');
   const [priority, setPriority] = useState('all');
+  const [impact, setImpact] = useState('all');
   const date = today(data.settings.timezone);
   const tickets = data.techRequests.map(request => {
     const stage = requestStage(data, request);
@@ -338,6 +341,7 @@ function ProductQueue({ data, onOpen }: Pick<InboxProps, 'data' | 'onOpen'>) {
   const needle = search.trim().toLowerCase();
   const filtered = tickets.filter(({ request, type: key }) => (team === 'all' || team === request.departmentId)
     && (type === 'all' || type === key) && (priority === 'all' || priority === request.priority)
+    && (impact === 'all' || impact === request.intake?.form?.answers.impact)
     && `${request.key} ${request.title}`.toLowerCase().includes(needle));
   const shown = filtered.filter(ticket => tab === 'all' || ticket.tab === tab)
     .sort((a, b) => Number(b.reopened || b.late) - Number(a.reopened || a.late) || a.request.createdAt.localeCompare(b.request.createdAt));
@@ -374,6 +378,7 @@ function ProductQueue({ data, onOpen }: Pick<InboxProps, 'data' | 'onOpen'>) {
           <FormSelect aria-label="Filter by team" value={team} onValueChange={setTeam}><option value="all">All teams</option>{teams.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}</FormSelect>
           <FormSelect aria-label="Filter by type" value={type} onValueChange={setType}><option value="all">All types</option>{types.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</FormSelect>
           <FormSelect aria-label="Filter by priority" value={priority} onValueChange={setPriority}><option value="all">All priorities</option>{TICKET_PRIORITIES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</FormSelect>
+          <FormSelect aria-label="Filter by expected impact" value={impact} onValueChange={setImpact}><option value="all">All impacts</option>{EXPECTED_IMPACTS.map(value => <option key={value} value={value}>{value}</option>)}</FormSelect>
         </div>
         <span className="product-queue-order">Reopened and late first, then oldest</span>
       </div>
@@ -488,7 +493,7 @@ function forwarder(request: TechRequest) {
   return [...request.history].reverse().find(e => e.action === 'tech_request.forwarded')?.actorName ?? null;
 }
 
-const FIELD_WORDS: Record<string, string> = { title: 'the title', description: 'the details', category: 'the kind', tool: 'the tool', priority: 'the urgency', neededBy: 'the date needed', departmentId: 'the team' };
+const FIELD_WORDS: Record<string, string> = { intake: 'the ticket information', title: 'the title', description: 'the details', category: 'the kind', tool: 'the tool', priority: 'the urgency', neededBy: 'the date needed', departmentId: 'the team' };
 /** One history step in plain words, such as "forwarded it to the tech lead". */
 function eventText(data: DashboardData, request: TechRequest, event: RequestEvent) {
   const name = typeof event.payload.name === 'string' ? event.payload.name : 'a file';
@@ -574,7 +579,7 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
         {request.forwardedAt && <div className="detail-fact"><span className="detail-fact-label">Forwarded</span><strong className="detail-fact-value">{displayDateTime(request.forwardedAt)}{forwardedBy && <small> · by {forwardedBy}</small>}</strong></div>}
       </div>
       {request.itemId && <section className="drawer-section"><h3 className="detail-section-heading">Work</h3><WorkLine data={data} request={request} onOpenItem={onOpenItem} /></section>}
-      <section className="drawer-section detail-description"><h3 className="detail-section-heading">Details</h3><p className="request-description"><LinkedText text={request.description} /></p></section>
+      <section className="drawer-section detail-description"><h3 className="detail-section-heading">Details</h3><p className="request-description"><LinkedText text={request.description} /></p><FiledTicketFields request={request} /></section>
       <PlanSection data={data} request={request} mutate={mutate} busy={busy} onAskForChanges={() => { const box = document.getElementById(`reply-${request.id}`); box?.scrollIntoView({ behavior: 'smooth', block: 'center' }); box?.focus({ preventScroll: true }); }} />
       <AttachmentPanel data={data} target={{ requestId: request.id }} title="Files" onChange={onFilesChanged}
         empty={me.role === 'requester' ? 'Screenshots, documents, or a short screen recording help the tech team. Up to 10 MB each.' : 'Add designs, specs, or screenshots. Up to 10 MB each.'} />
@@ -674,12 +679,14 @@ export function RequestActionForm({ data, kind, request, mutate, busy, onClose }
 
 function TicketDecisionForm({ data, kind, request, mutate, busy, onClose }: { data: DashboardData; kind: 'approve' | 'answer' | 'reroute' | 'departmentDecline'; request: TechRequest; mutate: MutationFn; busy: boolean; onClose: () => void }) {
   const [smallChange, setSmallChange] = useState(false);
+  const [costApproved, setCostApproved] = useState(false);
+  const needsCost = kind === 'approve' && needsCostApproval(request.intake);
   const label = kind === 'approve' ? 'Record approval' : kind === 'answer' ? 'Send answer' : kind === 'departmentDecline' ? 'Decline approval' : 'Change ticket type';
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const text = String(fields.get('note')).trim();
-    const ok = kind === 'approve' ? await mutate({ action: 'approveProductRequest', id: request.id, note: text, smallChange, ...(smallChange ? { priority: String(fields.get('priority')) as TechRequest['priority'] } : {}) }, smallChange ? 'Small change sent to Tech' : 'Approval recorded')
+    const ok = kind === 'approve' ? await mutate({ action: 'approveProductRequest', id: request.id, note: text, smallChange, costApproved, ...(smallChange ? { priority: String(fields.get('priority')) as TechRequest['priority'] } : {}) }, smallChange ? 'Small change sent to Tech' : 'Approval recorded')
       : kind === 'answer' ? await mutate({ action: 'answerQuery', id: request.id, body: text }, 'Answer sent')
       : kind === 'departmentDecline' ? await mutate({ action: 'decideDepartmentApproval', id: request.id, approved: false, reason: text }, 'Approval declined')
       : await mutate({ action: 'rerouteTicket', id: request.id, subtype: String(fields.get('subtype')), reason: text }, 'Ticket moved');
@@ -697,18 +704,28 @@ function TicketDecisionForm({ data, kind, request, mutate, busy, onClose }: { da
           <Textarea name="note" minLength={kind === 'answer' ? 1 : 3} maxLength={kind === 'answer' ? 5000 : 2000} required rows={4} />
           <span className="field-help">{kind === 'approve' ? 'The tech team can read this note.' : 'The requester can read this message.'}</span>
         </FormField>
-        {kind === 'approve' && request.intake?.key === 'r_change' && <label className="internal-toggle"><Switch checked={smallChange} onCheckedChange={setSmallChange} />Send this small change straight to Tech</label>}
+        {needsCost && <label className="internal-toggle"><Switch checked={costApproved} onCheckedChange={setCostApproved} />Cost approved</label>}
+        {kind === 'approve' && canFastTrackChange(request.intake) && <label className="internal-toggle"><Switch checked={smallChange} onCheckedChange={setSmallChange} />Send this small change straight to Tech</label>}
         {smallChange && <FormField>Priority<FormChoice name="priority" defaultValue="low" options={PRIORITY_OPTIONS} /></FormField>}
       </FieldGroup>
-      <FormFooter busy={busy} label={smallChange ? 'Approve and send to Tech' : label} onClose={onClose} />
+      <FormFooter busy={busy} disabled={needsCost && !costApproved} label={smallChange ? 'Approve and send to Tech' : label} onClose={onClose} />
     </form>
   </Modal>;
+}
+
+function FiledTicketFields({ request }: { request: TechRequest }) {
+  const answers = filedAnswers(request.intake, request.tool);
+  if (!answers.length) return null;
+  return <dl className="helpdesk-filed-fields">
+    {answers.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd><LinkedText text={value} /></dd></div>)}
+  </dl>;
 }
 
 /** A short summary of the request at the top of each decision form. */
 function RequestContext({ data, request }: { data: DashboardData; request: TechRequest }) {
   return <div className="request-context">
     <p><strong>{request.intake ? `${ticketCategories[request.intake.category].label} · ${request.intake.label}` : categoryLabel(request.category)}{request.tool ? ` · ${request.tool}` : ''}</strong><LinkedText text={request.description} /></p>
+    <FiledTicketFields request={request} />
     {request.neededBy && <p><strong>Needed by</strong>{displayDate(request.neededBy, { weekday: 'short', year: 'numeric' })}</p>}
     {(request.comments.length > 0 || request.attachmentCount > 0) && <p className="request-context-counts">{[request.comments.length && plural(request.comments.length, 'comment'), request.attachmentCount && plural(request.attachmentCount, 'file')].filter(Boolean).join(' · ')}. Open the request to read them.</p>}
     <p className="sr-only">From {request.requesterName}, {findDepartment(data, request.departmentId)?.name ?? 'their team'}</p>
@@ -833,14 +850,18 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
   const pickTeam = staff && !editing?.intake;
   const noTeam = !pickTeam && !editing && !ownTeam;
   // An older request keeps its kind as a choice, so editing it never changes the kind by surprise.
-  const types = ticketTypes(data.settings).filter(type => type.active);
+  const types = ticketTypes(data.settings).filter(type => type.active && type.key !== 'r_access_planner');
   const firstType = types.find(type => type.key === 'q_howto') ?? types[0];
   const [ticketCategory, setTicketCategory] = useState<TicketCategory | undefined>(firstType?.category);
   const [subtype, setSubtype] = useState(firstType?.key ?? '');
-  const [priority, setPriority] = useState(firstType?.category === 'request' ? 'medium' : firstType?.category === 'complaint' ? '' : 'low');
+  const [priority, setPriority] = useState(editing?.priority ?? (firstType?.category === 'request' ? 'medium' : firstType?.category === 'complaint' ? '' : 'low'));
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [workBlocked, setWorkBlocked] = useState('');
+  const recorded = editing?.intake?.form;
+  const [answersByType, setAnswersByType] = useState<Record<string, TicketAnswers>>(() =>
+    recorded ? { [recorded.subtype]: recorded.answers } : {});
+  const editableAnswers = !!(recorded && editing?.status === 'new' && !editing.productApprovedAt && !editing.departmentApprovedAt);
+  const formKey = editing ? recorded?.subtype ?? '' : subtype;
   const [toolSearch, setToolSearch] = useState('');
   const [toolName, setToolName] = useState('');
   const [targetId, setTargetId] = useState('');
@@ -853,7 +874,33 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
     ...tools.filter(tool => !projectNames.has(tool.name.toLowerCase())).map(tool => ({ id: tool.id, name: tool.name, projectId: undefined, tool })),
   ];
   const target = targets.find(option => option.id === targetId);
-  const requiresTool = selected?.key === 'q_howto' || selected?.category === 'complaint'
+  function chooseTarget(id: string) {
+    setTargetId(id);
+    setAnswersByType(previous => {
+      const clearAccess = (key: string) => previous[key] ? { ...previous[key], accessLevel: '' } : {};
+      return { ...previous, r_access_tool: clearAccess('r_access_tool'), r_access_planner: clearAccess('r_access_planner') };
+    });
+  }
+  const answers = answersByType[formKey] ?? {};
+  const formType = editing ? recorded && { key: recorded.subtype, category: recorded.category } : selected;
+  const teamNames = teams.map(team => team.name);
+  const previousDepartment = recorded?.answers.department;
+  if (typeof previousDepartment === 'string' && !teamNames.includes(previousDepartment)) teamNames.push(previousDepartment);
+  const currentFields = formType ? ticketFields(formType, editing?.tool ?? target?.name ?? (targetId === 'other' ? toolName : ''), teamNames) : [];
+  const visibleFields = currentFields.filter(item => !item.when || item.when(answers));
+  const validation = validateTicketAnswers(currentFields, answers);
+  const prompt = detailPrompt(formType);
+  function changeAnswer(key: string, value: string | string[]) {
+    setAnswersByType(previous => ({
+      ...previous,
+      [formKey]: {
+        ...previous[formKey], [key]: value,
+        ...(key === 'exitType' && (value === 'Termination' || value === 'Absconding') ? { removeAccess: 'Immediately' } : {}),
+      },
+    }));
+    if (key === 'blocked' && value === FULLY_BLOCKED) setPriority('urgent');
+  }
+  const requiresTool = ['q_howto', 'q_data'].includes(subtype) || selected?.category === 'complaint'
     || ['r_feature', 'r_change', 'r_access_tool', 'r_access_planner', 'r_data'].includes(subtype);
   const showTool = !!selected && !['r_tool', 'r_account'].includes(subtype);
   const revealDetails = !!selected && (selected.key !== 'q_howto' || !!target || targetId === 'other');
@@ -874,7 +921,7 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const values: TechRequestInput = {
-      title: String(fields.get('title')).trim(), description: String(fields.get('description')).trim(), category: !editing && selected ? legacyCategory(selected) : category, tool: String(fields.get('tool') ?? '').trim(),
+      title: String(fields.get('title')).trim(), description: String(fields.get('description') ?? editing?.description ?? '').trim(), category: !editing && selected ? legacyCategory(selected) : category, tool: String(fields.get('tool') ?? '').trim(),
       priority: (fields.get('priority') ?? editing?.priority ?? 'low') as TechRequest['priority'], neededBy: neededBy || null, departmentId,
     };
     if (!editing) {
@@ -882,10 +929,9 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
       values.tool = showTool && targetId === 'other' ? toolName.trim() : '';
       const source = showTool && target?.projectId ? { projectId: target.projectId } : showTool && target?.tool ? { toolId: target.tool.id } : {};
       values.neededBy = null;
-      const blocked = fields.get('workBlocked');
-      if (blocked) values.description += `\n\nWork blocked: ${blocked}`;
+      if (!prompt) values.description = String(answers.accountAction ?? answers.accessAction ?? selected.label);
       const id = crypto.randomUUID();
-      if (!await mutate({ action: 'createTechRequest', id, subtype, ...source, ...values }, files.length && live ? 'Ticket raised. Uploading your files…' : 'Ticket raised. You can follow it here.')) return;
+      if (!await mutate({ action: 'createTechRequest', id, subtype, answers: validation.answers, ...source, ...values }, files.length && live ? 'Ticket raised. Uploading your files…' : 'Ticket raised. You can follow it here.')) return;
       if (files.length && live) {
         setUploading(true);
         const attached = await uploadFiles({ requestId: id }, files);
@@ -903,14 +949,17 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
       onClose();
       return;
     }
+    if (editableAnswers && validation.error) return;
     const patch = Object.fromEntries(Object.entries(values).filter(([key, value]) => editing[key as keyof TechRequestInput] !== value)) as Partial<TechRequestInput>;
-    if (!Object.keys(patch).length) { onClose(); return; }
+    const editedAnswers = editableAnswers && !sameTicketAnswers(validation.answers, recorded.answers)
+      ? { answers: validation.answers } : {};
+    if (!Object.keys(patch).length && !editedAnswers.answers) { onClose(); return; }
     const requester = editing.requesterName.split(' ')[0];
-    if (await mutate(staff ? { action: 'editTechRequest', id: editing.id, patch } : { action: 'updateTechRequest', id: editing.id, patch }, staff ? `Request updated. ${requester} sees the change in its history.` : 'Request updated')) onClose();
+    if (await mutate({ action: staff ? 'editTechRequest' : 'updateTechRequest', id: editing.id, patch, ...editedAnswers }, staff ? `Request updated. ${requester} sees the change in its history.` : 'Request updated')) onClose();
   }
   const canRaise = !!(departmentId && !noTeam && selected && priority && revealDetails
-    && title.trim().length >= 3 && description.trim().length >= 10
-    && (selected.category !== 'complaint' || workBlocked)
+    && title.trim().length >= 3 && (!prompt || description.trim().length >= 10)
+    && !validation.error
     && (!requiresTool || target || (targetId === 'other' && toolName.trim()))
     && (!requiresKnownTarget || target));
   if (!editing) {
@@ -987,27 +1036,22 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
                 </div>
               </div>
               <p className="field-help">Pick a project or tool to see the question fields.</p>
-            </div> : <FormField>Which project or tool?{!requiresTool && <span className="optional">optional</span>}
-              <FormSelect name="toolChoice" required={requiresTool} value={requiresKnownTarget && targetId === 'other' ? '' : targetId} onValueChange={setTargetId}>
+            </div> : <FormField>{subtype === 'r_data' ? 'Source project or tool' : 'Which project or tool?'}{!requiresTool && <span className="optional">optional</span>}
+              <FormSelect name="toolChoice" required={requiresTool} value={requiresKnownTarget && targetId === 'other' ? '' : targetId} onValueChange={chooseTarget}>
                 <option value="" disabled={requiresTool}>Select project or tool</option>
                 {!requiresTool && <option value="none">No tool</option>}
                 {targets.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
                 {!requiresKnownTarget && <option value="other">Other</option>}
               </FormSelect>
             </FormField>)}
-            {showTool && targetId === 'other' && !requiresKnownTarget && <FormField>Project or tool name<Input required={requiresTool} maxLength={120} value={toolName} onChange={event => setToolName(event.target.value)} /></FormField>}
+            {showTool && targetId === 'other' && !requiresKnownTarget && <FormField>Project or tool name<Input required={requiresTool} maxLength={120} value={toolName} onChange={event => { setToolName(event.target.value); if (subtype === 'r_access_tool') changeAnswer('accessLevel', ''); }} /></FormField>}
             {revealDetails && <>
               <FormField>Title<Input name="title" required minLength={3} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} autoComplete="off" /></FormField>
-              {selected?.category === 'complaint' && <FormField>Is your work blocked?
-                <FormSelect name="workBlocked" required value={workBlocked} onValueChange={value => { setWorkBlocked(value); if (value === 'Fully blocked') setPriority('urgent'); }}>
-                  <option value="" disabled>Select</option>
-                  {['Fully blocked', 'Partly (I have a workaround)', 'Not blocked'].map(value => <option key={value}>{value}</option>)}
-                </FormSelect>
+              {!!visibleFields.length && <HelpdeskFields fields={visibleFields} answers={answers} onChange={changeAnswer} />}
+              {prompt && <FormField>{prompt.label}
+                <Textarea name="description" required minLength={10} maxLength={20000} rows={4} value={description} onChange={event => setDescription(event.target.value)} placeholder={prompt.placeholder} />
               </FormField>}
-              <FormField>{selected?.category === 'query' ? 'Description' : selected?.category === 'complaint' ? 'What happened?' : 'Details'}
-                <Textarea name="description" required minLength={10} maxLength={selected?.category === 'complaint' ? 19900 : 20000} rows={4} value={description} onChange={event => setDescription(event.target.value)}
-                  placeholder={selected?.category === 'query' ? 'Describe your question. What do you want to know?' : selected?.category === 'complaint' ? 'What went wrong?' : 'What should happen, and why does your team need it?'} />
-              </FormField>
+              {validation.error && title.trim().length >= 3 && <p className="field-help">{validation.error}</p>}
               <FormField><span className="inline-flex items-center gap-1"><Paperclip size={15} aria-hidden="true" />Attachment</span> <span className="optional">optional</span>
                 {live ? <FilePicker files={files} onChange={setFiles} disabled={busy || uploading} /> : <span className="field-help">Attachments are available in the live workspace.</span>}
                 {selected?.category === 'complaint' && <span className="field-help">A screenshot or short screen recording helps Tech fix it faster.</span>}
@@ -1028,20 +1072,22 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
             {kinds.map(c => <ToggleGroupItem key={c.value} value={c.value}>{categoryIcons[c.value]}{c.label}</ToggleGroupItem>)}
           </ToggleGroup>
           <span className="field-help">{kinds.find(c => c.value === category)?.hint}</span></FormField>}
-        <FormField>Which tool or system is it about?<Input name="tool" readOnly={!!editing.toolId} required={editing.intake?.category === 'complaint'} maxLength={120} defaultValue={editing.tool} autoComplete="off" /></FormField>
-        <FormField>Details<Textarea name="description" required minLength={10} maxLength={20000} rows={5} defaultValue={editing.description} /></FormField>
+        <FormField>Which tool or system is it about?<Input name="tool" readOnly={!!editing.toolId || ['r_access_tool', 'r_access_planner'].includes(recorded?.subtype ?? '')} required={editing.intake?.category === 'complaint'} maxLength={120} defaultValue={editing.tool} autoComplete="off" /></FormField>
+        {editableAnswers && !!visibleFields.length ? <HelpdeskFields fields={visibleFields} answers={answers} onChange={changeAnswer} /> : <FiledTicketFields request={editing} />}
+        {prompt && <FormField>{prompt.label}<Textarea name="description" required minLength={10} maxLength={20000} rows={5} defaultValue={editing.description} /></FormField>}
+        {editableAnswers && validation.error && <p className="field-help">{validation.error}</p>}
         {!editing.intake && <FieldGroup className="form-grid">
           {pickTeam
             ? <FormField>Team<FormSelect required value={departmentId} onValueChange={setDepartmentId}><option value="" disabled>Choose the team</option>{teamChoices.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</FormSelect></FormField>
             : <div className="request-team-fact"><span>For</span>{departmentId ? <TeamTag data={data} id={departmentId} /> : <em>No team yet</em>}</div>}
           <FormField>Needed by <span className="optional">optional</span><FormDate value={neededBy} min={day} onValueChange={setNeededBy} placeholder="No date" /></FormField>
         </FieldGroup>}
-        {(!editing.intake || editing.intake.category === 'complaint') && <FormField>Priority<FormSelect name="priority" defaultValue={editing.priority}>
+        {(!editing.intake || editing.intake.category === 'complaint') && <FormField>Priority<FormSelect name="priority" value={priority} onValueChange={setPriority}>
           {TICKET_PRIORITIES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </FormSelect></FormField>}
         <p className="form-help">To add or remove files, open the ticket and use Files.</p>
       </FieldGroup>
-      <FormFooter busy={busy} disabled={!departmentId} onClose={onClose} label="Save changes" />
+      <FormFooter busy={busy} disabled={!departmentId || !!(editableAnswers && validation.error)} onClose={onClose} label="Save changes" />
     </form>
   </Modal>;
 }

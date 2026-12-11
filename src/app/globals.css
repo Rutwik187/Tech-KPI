@@ -1696,3 +1696,16 @@ button.project-title svg { width:15px; height:15px; color:var(--muted-foreground
   .product-queue-search { max-width:none; }
   .product-queue-order { margin-left:0; }
 }
+
+.intake-required { color:var(--destructive); }
+.helpdesk-field-heading { margin-bottom:8px; font-size:14px; font-weight:650; }
+.helpdesk-multi { min-width:0; padding:8px 12px 12px; border:1px solid var(--border); border-radius:8px; }
+.helpdesk-multi legend { padding:0 5px; font-size:14px; font-weight:550; }
+.helpdesk-multi label { display:flex; align-items:center; gap:8px; font-size:13px; }
+.helpdesk-multi input { accent-color:var(--primary); }
+.helpdesk-filed-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:12px; }
+.helpdesk-filed-fields dt { color:var(--muted-foreground); font-size:12px; }
+.helpdesk-filed-fields dd { overflow-wrap:anywhere; white-space:pre-wrap; font-size:14px; }
+@media (max-width:640px) {
+  .helpdesk-filed-fields { grid-template-columns:1fr; }
+}

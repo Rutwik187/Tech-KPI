@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, notInArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, session, settings, techRequests, ticketRequests, user, workItems } from "@/db/schema";
@@ -17,6 +17,7 @@ import { DEFAULT_SETTINGS } from "./default-settings";
 import { creditedAt, dateKey, dueDateAfterHours, isWorkingDay, shiftDate, workingHoursBetween, type WorkCalendar } from "@/lib/kpi/calendar";
 import { linkMicrosoftAccount } from "./microsoft-accounts";
 import { catalogueToolForProject, legacyCategory, legacyTicketTypes, needsDepartmentReview, ticketTypes, type TicketQueue } from "@/lib/helpdesk";
+import { canFastTrackChange, needsCostApproval, sameTicketAnswers, ticketFields, ticketWorkDescription, validateTicketAnswers } from "@/lib/helpdesk-form";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -473,8 +474,13 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }
         const priority = action.subtype || intake.category === "complaint" ? action.priority : "low";
         const toolName = project?.name ?? tool?.name ?? action.tool ?? "";
-        if (intake.key === "q_howto" && !toolName) throw new AppError("Choose the project or tool you are asking about.");
-        if (intake.category === "complaint" && !toolName) throw new AppError("Choose the project or tool where the problem happened.");
+        if (action.subtype && !toolName && (intake.category === "complaint" ||
+          ["q_howto", "q_data", "r_feature", "r_change", "r_access_tool", "r_access_planner", "r_data"].includes(intake.key))) {
+          throw new AppError("Choose the project or tool for this ticket.");
+        }
+        const accountTeams = intake.key === "r_account" ? await tx.select({ name: departments.name }).from(departments).where(eq(departments.isArchived, false)) : [];
+        const form = action.subtype ? validateTicketAnswers(ticketFields(intake, toolName, accountTeams.map(team => team.name)), action.answers ?? {}) : null;
+        if (form?.error) throw new AppError(form.error);
         // People raise requests for the team an admin put them in. Someone without a team waits until an admin sets it,
         // so nobody can choose a team and then read its requests.
         const [profile] = await tx.select({ departmentId: memberProfiles.departmentId }).from(memberProfiles).where(eq(memberProfiles.userId, actor.id));
@@ -492,8 +498,10 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }
         const [request] = await tx.insert(techRequests).values({
           ...(action.id ? { id: action.id } : {}), requesterId: actor.id, departmentId, title: action.title, description: action.description,
-          category: legacyCategory(intake), intake, queueOwnerId: await queueOwner(tx, intake.queue),
-          tool: toolName, toolId: tool?.id,
+          category: legacyCategory(intake),
+          intake: form ? { ...intake, form: { subtype: intake.key, category: intake.category, answers: form.answers } } : intake,
+          queueOwnerId: await queueOwner(tx, intake.queue),
+          tool: (toolName || String(form?.answers.toolName ?? "")).slice(0, 120), toolId: tool?.id,
           approvalDepartmentId: needsDepartmentReview(intake) && tool?.owningDepartmentId !== departmentId ? tool?.owningDepartmentId ?? null : null,
           priority, neededBy: action.neededBy,
         }).returning();
@@ -510,7 +518,8 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         const patch = action.patch;
         if (request.intake) {
           if (patch.departmentId && patch.departmentId !== request.departmentId) throw new AppError("A helpdesk ticket stays with the team that raised it.");
-          if (request.toolId && patch.tool !== undefined && patch.tool !== request.tool) throw new AppError("The catalogue tool is fixed for this ticket.");
+          const accessForm = ["r_access_tool", "r_access_planner"].includes(request.intake.form?.subtype ?? "");
+          if ((request.toolId || accessForm) && patch.tool !== undefined && patch.tool !== request.tool) throw new AppError("The selected tool is fixed for this ticket.");
           if (patch.category && patch.category !== request.category) throw new AppError("Use Change ticket type to move this ticket.");
           if (own && request.intake.category !== "complaint" && patch.priority && patch.priority !== request.priority) throw new AppError("The queue owner sets ticket priority.");
           if (own && (request.productApprovedAt || request.departmentApprovedAt)) throw new AppError("This ticket was already approved. Add a comment instead.", 409);
@@ -522,6 +531,22 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         if (patch.departmentId && patch.departmentId !== request.departmentId) await activeDepartment(tx, patch.departmentId);
         if (patch.neededBy !== undefined && patch.neededBy !== request.neededBy) await assertNeededBy(tx, patch.neededBy);
         const changes = requestChanges(request, patch);
+        if (action.answers) {
+          const intake = request.intake;
+          if (!intake?.form || request.status !== "new" || request.productApprovedAt || request.departmentApprovedAt) {
+            throw new AppError("This ticket’s answers can no longer be changed.", 409);
+          }
+          const original = intake.form;
+          const teams = original.subtype === "r_account" ? await tx.select({ name: departments.name }).from(departments).where(eq(departments.isArchived, false)) : [];
+          const names = teams.map(team => team.name);
+          if (typeof original.answers.department === "string") names.push(original.answers.department);
+          const result = validateTicketAnswers(ticketFields({ key: original.subtype, category: original.category }, request.tool, names), action.answers);
+          if (result.error) throw new AppError(result.error);
+          if (!sameTicketAnswers(result.answers, original.answers)) {
+            changes.intake = { ...intake, form: { ...original, answers: result.answers } };
+            if (original.subtype === "r_tool") changes.tool = String(result.answers.toolName ?? "");
+          }
+        }
         if (!Object.keys(changes).length) break;
         await tx.update(techRequests).set({ ...changes, updatedAt: new Date() }).where(eq(techRequests.id, request.id));
         await audit(tx, actor, request.id, "tech_request.updated", { changes: Object.keys(changes), ...(own ? {} : { by: actor.role }) });
@@ -542,7 +567,8 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         if (request.intake?.queue !== "product" || request.intake.category !== "request" || request.productApprovedAt) {
           throw new AppError("This ticket is not waiting for Product approval.", 409);
         }
-        if (action.smallChange && (request.intake.key !== "r_change" || !action.priority)) {
+        if (needsCostApproval(request.intake) && !action.costApproved) throw new AppError("Record cost approval before approving this ticket.");
+        if (action.smallChange && (!canFastTrackChange(request.intake) || !action.priority)) {
           throw new AppError("Choose a priority to send a small change to Tech.");
         }
         const now = new Date();
@@ -550,7 +576,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
           status: "forwarded", forwardedById: actor.id, forwardedAt: now, queueOwnerId: await queueOwner(tx, "tech"), priority: action.priority,
         } : {}) }).where(eq(techRequests.id, request.id));
         await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.note, internal: true });
-        await audit(tx, actor, request.id, "tech_request.product_approved", { smallChange: !!action.smallChange });
+        await audit(tx, actor, request.id, "tech_request.product_approved", { smallChange: !!action.smallChange, ...(action.costApproved ? { costApproved: true } : {}) });
         if (action.smallChange) await tell({ kind: "request.forwarded", requestId: request.id });
         break;
       }
@@ -602,7 +628,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }
         if (request.intake?.key === intake.key && request.intake?.queue === intake.queue && request.intake?.category === intake.category) break;
         await tx.update(techRequests).set({
-          intake, category: legacyCategory(intake), queueOwnerId: await queueOwner(tx, intake.queue), status: "new",
+          intake: { ...intake, form: request.intake?.form }, category: legacyCategory(intake), queueOwnerId: await queueOwner(tx, intake.queue), status: "new",
           forwardedAt: null, forwardedById: null, productApprovedAt: null, plan: null, planShared: null,
           approvalDepartmentId: needsDepartmentReview(intake) && tool?.owningDepartmentId !== request.departmentId ? tool?.owningDepartmentId ?? null : null,
           departmentApprovedAt: null, priority: intake.category === "complaint" ? request.priority : "low", updatedAt: new Date(),
@@ -659,7 +685,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         const ticket = action.type === "task";
         // The request's details become the work's description. The link back shows who asked and for which team.
         const item = await insertItem(tx, actor, {
-          type: action.type, title: action.title, description: request.description, projectId: action.projectId, phaseId: action.phaseId,
+          type: action.type, title: action.title, description: ticketWorkDescription(request.description, request.intake, request.tool), projectId: action.projectId, phaseId: action.phaseId,
           assigneeId: action.assigneeId, priority: action.priority ?? request.priority, severity: ticket ? undefined : action.severity,
           estimateHours: ticket ? action.estimateHours : undefined, dueDate: ticket ? action.dueDate ?? null : null,
         }, { techRequestId: request.id });

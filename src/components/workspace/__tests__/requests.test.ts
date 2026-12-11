@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { hidePersonalAnswers, ticketFields, validateTicketAnswers } from '@/lib/helpdesk-form';
 import { createDemoData } from '@/lib/demo';
 import type { TechRequest, WorkItem } from '@/lib/types';
 import { mutateDemo, requestPermissions, requestStage, requestWork, roleLabel, viewAs } from '../lib';
@@ -66,10 +67,37 @@ describe('requests from other teams', () => {
     expect(view.helpdeskProjects).toContainEqual({ id: commerce.id, name: commerce.name });
     expect(view.helpdeskProjects?.map(project => project.name)).not.toContain('Ad hoc');
     expect(view.helpdeskProjects?.map(project => project.id)).not.toContain(archived.id);
-    const action = { action: 'createTechRequest', ...ask, subtype: 'r_access_tool', projectId: commerce.id, departmentId: 'demo-team-1' } as const;
+    const action = { action: 'createTechRequest', ...ask, subtype: 'r_access_tool', projectId: commerce.id, departmentId: 'demo-team-1',
+      answers: { accessAction: 'New access', accessLevel: 'Edit', forWhom: 'Me', reason: 'New project or task', duration: 'Permanent', ownsTool: 'No' } } as const;
     const raised = mutateDemo(data, action, view.currentUser).techRequests[0];
     expect(raised).toMatchObject({ tool: 'Commerce', toolId: 'demo-tool', approvalDepartmentId: 'demo-team-2' });
     expect(() => mutateDemo(data, { ...action, projectId: archived.id }, view.currentUser)).toThrow('Choose an active Tech project.');
+  });
+
+  it('requires only the visible answers for conditional access, account, and data forms', () => {
+    const access = ticketFields({ key: 'r_access_tool', category: 'request' }, 'Microsoft Planner');
+    const accessAnswers = { accessAction: 'New access', accessLevel: 'Member', forWhom: 'Me', reason: 'New joiner', duration: 'Permanent', ownsTool: 'Yes' };
+    expect(validateTicketAnswers(access, accessAnswers).error).toContain('Which plan?');
+    const validAccess = { ...accessAnswers, plan: 'Q1 launch', personEmail: 'unused@example.com' };
+    expect(validateTicketAnswers(access, validAccess)).toEqual({ answers: { ...accessAnswers, plan: 'Q1 launch' } });
+    expect(validateTicketAnswers(access, { ...validAccess, forWhom: 'Someone else' }).error).toContain('Their name');
+    expect(validateTicketAnswers(access, { ...validAccess, duration: 'Custom date' }).error).toContain('End date');
+
+    const data = ticketFields({ key: 'r_data', category: 'request' });
+    const exportAnswers = { dataType: 'Orders', period: 'Custom range', detailLevel: 'By day', from: '2026-11-12', to: '2026-11-10', channels: ['Website'], format: 'CSV', recurrence: 'One-time' };
+    expect(validateTicketAnswers(data, exportAnswers).error).toContain('end of the date range');
+    expect(validateTicketAnswers(data, { ...exportAnswers, to: '2026-11-30', channels: [] }).error).toContain('Channels');
+
+    const account = ticketFields({ key: 'r_account', category: 'request' }, '', ['Sales']);
+    const person = { personName: 'Pat Example', personEmployeeId: 'UG-100', personEmail: 'pat@example.com', personMobile: '1234567890', department: 'Sales', managerEmail: 'manager@example.com' };
+    const leaver = { accountAction: 'Leaver – system cleanup (HR)', ...person, exitType: 'Termination', lastDay: '2026-11-12', removeAccess: 'At end of last working day', removeTools: ['Microsoft Planner'] };
+    expect(validateTicketAnswers(account, leaver).error).toContain('immediate');
+    const complete = validateTicketAnswers(account, { ...leaver, removeAccess: 'Immediately' });
+    expect(complete.error).toBeUndefined();
+    const intake = { key: 'r_account', label: 'Account setup or removal', help: '', queue: 'tech', category: 'request', active: true,
+      form: { subtype: 'r_account', category: 'request', answers: complete.answers } } as const;
+    expect(hidePersonalAnswers(intake)?.form?.answers).toMatchObject({ removeAccess: 'Immediately' });
+    expect(hidePersonalAnswers(intake)?.form?.answers.personEmail).toBeUndefined();
   });
 
   it('gives a developer only the requests behind their own work', () => {

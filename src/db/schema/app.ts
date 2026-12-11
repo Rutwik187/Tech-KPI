@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import type { RequestCategory, RequestPlan, Settings, SharedPlan, TechRequest } from "@/lib/types";
-import type { TicketType } from "@/lib/helpdesk";
+import type { TicketIntake } from "@/lib/helpdesk-form";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 import { user } from "./auth";
 
@@ -119,7 +119,7 @@ export const techRequests = pgTable("tech_kpi_tech_request", {
   departmentId: uuid("department_id").notNull().references(() => departments.id),
   title: text("title").notNull(), description: text("description").notNull(),
   category: text("category").$type<RequestCategory>().notNull(),
-  intake: jsonb("intake").$type<TicketType>(),
+  intake: jsonb("intake").$type<TicketIntake>(),
   queueOwnerId: text("queue_owner_id").references(() => user.id, { onDelete: "set null" }),
   productApprovedAt: stamp("product_approved_at"),
   toolId: uuid("helpdesk_tool_id"),
