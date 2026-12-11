@@ -13,6 +13,10 @@ export interface HelpdeskTool {
   owningDepartmentId: string | null;
 }
 
+export function catalogueToolForProject(tools: HelpdeskTool[], projectName: string) {
+  return tools.find(tool => tool.name.toLowerCase() === projectName.toLowerCase());
+}
+
 export function needsDepartmentReview(type: TicketType) {
   return type.queue === 'tech' && type.category === 'request' && ['r_access_tool', 'r_access_planner', 'r_data'].includes(type.key);
 }

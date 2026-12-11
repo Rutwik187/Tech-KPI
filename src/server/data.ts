@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { headers } from "next/headers";
 import { db } from "@/db";
@@ -128,16 +128,19 @@ async function noProjectManager(): Promise<boolean> {
 
 /** A requester sees the teams, their own requests, and their team's requests. No tickets, people, or scores. */
 async function loadRequesterData(currentUser: Member): Promise<DashboardData> {
-  const [departmentRows, settingRows, requests, noManager] = await Promise.all([
+  const [departmentRows, settingRows, requests, noManager, helpdeskProjects] = await Promise.all([
     loadDepartments(),
     db.select().from(settings).where(eq(settings.id, 1)),
     loadTechRequests(or(eq(techRequests.requesterId, currentUser.id), currentUser.departmentId ? eq(techRequests.departmentId, currentUser.departmentId) : undefined,
       currentUser.isTeamLead && currentUser.departmentId ? and(eq(techRequests.approvalDepartmentId, currentUser.departmentId), eq(techRequests.status, "new"), sql`${techRequests.departmentApprovedAt} IS NULL`) : undefined), 300, "requester"),
     noProjectManager(),
+    db.select({ id: projects.id, name: projects.name }).from(projects)
+      .where(and(eq(projects.isArchived, false), eq(projects.isAdhoc, false))).orderBy(asc(projects.name)),
   ]);
   return {
     currentUser, members: [currentUser], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [],
     settings: withDefaults(settingRows[0]?.value), mode: "live", departments: departmentRows, techRequests: requests,
+    helpdeskProjects,
     ...(noManager ? { noProjectManager: true } : {}),
   };
 }

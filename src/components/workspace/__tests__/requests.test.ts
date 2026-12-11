@@ -56,6 +56,22 @@ describe('requests from other teams', () => {
     expect(assigned.work?.assigneeName).toBe('Arjun Patil');
   });
 
+  it('offers active Tech projects by name and uses their catalogue owner for access requests', () => {
+    const data = demo();
+    const commerce = data.projects.find(project => project.id === 'demo-commerce')!;
+    const archived = data.projects.find(project => project.id === 'demo-inventory')!;
+    archived.isArchived = true;
+    data.settings.helpdeskTools = [{ id: 'demo-tool', name: 'commerce', owningDepartmentId: 'demo-team-2' }];
+    const view = viewAs(data, 'demo-priya');
+    expect(view.helpdeskProjects).toContainEqual({ id: commerce.id, name: commerce.name });
+    expect(view.helpdeskProjects?.map(project => project.name)).not.toContain('Ad hoc');
+    expect(view.helpdeskProjects?.map(project => project.id)).not.toContain(archived.id);
+    const action = { action: 'createTechRequest', ...ask, subtype: 'r_access_tool', projectId: commerce.id, departmentId: 'demo-team-1' } as const;
+    const raised = mutateDemo(data, action, view.currentUser).techRequests[0];
+    expect(raised).toMatchObject({ tool: 'Commerce', toolId: 'demo-tool', approvalDepartmentId: 'demo-team-2' });
+    expect(() => mutateDemo(data, { ...action, projectId: archived.id }, view.currentUser)).toThrow('Choose an active Tech project.');
+  });
+
   it('gives a developer only the requests behind their own work', () => {
     const data = demo();
     const view = viewAs(data, 'demo-arjun');

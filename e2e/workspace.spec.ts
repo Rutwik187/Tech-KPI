@@ -1272,8 +1272,8 @@ test('someone from another team raises a request, a project manager forwards it,
   await expect(dialog.getByRole('heading', { name: 'Raise a ticket' })).toBeVisible();
   await expect(dialog.getByRole('heading', { name: 'User information' })).toBeVisible();
   await expect(dialog.getByRole('textbox', { name: 'Title', exact: true })).toHaveCount(0);
-  await dialog.getByRole('textbox', { name: 'Which tool?' }).fill('Shopify');
-  await dialog.getByRole('button', { name: /Shopify/ }).click();
+  await dialog.getByRole('textbox', { name: 'Which project or tool?' }).fill('Commerce');
+  await dialog.getByRole('button', { name: 'Commerce', exact: true }).click();
   await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Invoice download for B2B orders');
   await dialog.getByRole('button', { name: /^Request/ }).click();
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Request type' }), 'Change or enhancement');
@@ -1295,7 +1295,7 @@ test('someone from another team raises a request, a project manager forwards it,
   await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect(dialog).toBeHidden();
   const raised = (await readDemoData(page)).techRequests.find(request => request.title === 'GST invoice download for B2B orders')!;
-  expect(raised).toMatchObject({ status: 'new', category: 'change', priority: 'medium', requesterId: 'demo-priya', departmentId: 'demo-team-1' });
+  expect(raised).toMatchObject({ status: 'new', category: 'change', tool: 'Commerce', priority: 'medium', requesterId: 'demo-priya', departmentId: 'demo-team-1' });
 
   // A project manager reviews it first. They ask a question, then forward it with a note only the tech side reads.
   await chooseOption(page, viewAs, 'Kavya Menon · Product manager');
@@ -1443,8 +1443,8 @@ test('the tech lead creates a team and adds its members, who raise requests and 
   await expect(dialog.getByRole('status')).toHaveText('Tech lead');
   await expect(dialog.locator('.request-team-fact')).toContainText('Customer support');
   await expect(dialog.getByRole('combobox', { name: 'Priority' })).toHaveText('Select priority');
-  await chooseOption(page, dialog.getByRole('combobox', { name: 'Which tool or system?' }), 'Other');
-  await dialog.getByRole('textbox', { name: 'Tool name' }).fill('Checkout');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Which project or tool?' }), 'Other');
+  await dialog.getByRole('textbox', { name: 'Project or tool name' }).fill('Checkout');
   await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Coupon field rejects valid codes');
   await dialog.getByRole('textbox', { name: 'What happened?' }).fill('Since this morning, WELCOME10 shows as invalid at checkout on mobile.');
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Is your work blocked?' }), 'Fully blocked');

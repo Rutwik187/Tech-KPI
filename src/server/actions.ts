@@ -16,7 +16,7 @@ import type { DataAction } from "./validation";
 import { DEFAULT_SETTINGS } from "./default-settings";
 import { creditedAt, dateKey, dueDateAfterHours, isWorkingDay, shiftDate, workingHoursBetween, type WorkCalendar } from "@/lib/kpi/calendar";
 import { linkMicrosoftAccount } from "./microsoft-accounts";
-import { legacyCategory, legacyTicketTypes, needsDepartmentReview, ticketTypes, type TicketQueue } from "@/lib/helpdesk";
+import { catalogueToolForProject, legacyCategory, legacyTicketTypes, needsDepartmentReview, ticketTypes, type TicketQueue } from "@/lib/helpdesk";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -463,14 +463,18 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         const legacyKind = action.category && REQUESTER_KINDS.includes(action.category) ? legacyTicketTypes[action.category] : undefined;
         const config = await helpdeskSettings(tx);
         const intake = activeTicketType(config, action.subtype ?? legacyKind);
-        const tool = config.helpdeskTools?.find(tool => tool.id === action.toolId);
-        if (action.toolId && !tool) throw new AppError("Choose a tool from the current catalogue.");
-        if (needsDepartmentReview(intake) && !tool && config.helpdeskTools?.some(tool => tool.owningDepartmentId)) {
-          throw new AppError("Choose a tool or source from the catalogue so we can check who owns it.");
+        const tools = config.helpdeskTools ?? [];
+        const project = action.projectId ? await assertProject(tx, action.projectId) : null;
+        if (project?.isAdhoc) throw new AppError("Choose an active Tech project.");
+        const tool = project ? catalogueToolForProject(tools, project.name) : tools.find(tool => tool.id === action.toolId);
+        if (!project && action.toolId && !tool) throw new AppError("Choose a tool from the current catalogue.");
+        if (needsDepartmentReview(intake) && !project && !tool && tools.some(tool => tool.owningDepartmentId)) {
+          throw new AppError("Choose a Tech project or a tool from the catalogue so we can check who owns it.");
         }
         const priority = action.subtype || intake.category === "complaint" ? action.priority : "low";
-        if (intake.key === "q_howto" && !action.tool && !tool) throw new AppError("Choose the tool you are asking about.");
-        if (intake.category === "complaint" && !action.tool && !tool) throw new AppError("Enter the tool or system where the problem happened.");
+        const toolName = project?.name ?? tool?.name ?? action.tool ?? "";
+        if (intake.key === "q_howto" && !toolName) throw new AppError("Choose the project or tool you are asking about.");
+        if (intake.category === "complaint" && !toolName) throw new AppError("Choose the project or tool where the problem happened.");
         // People raise requests for the team an admin put them in. Someone without a team waits until an admin sets it,
         // so nobody can choose a team and then read its requests.
         const [profile] = await tx.select({ departmentId: memberProfiles.departmentId }).from(memberProfiles).where(eq(memberProfiles.userId, actor.id));
@@ -489,7 +493,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         const [request] = await tx.insert(techRequests).values({
           ...(action.id ? { id: action.id } : {}), requesterId: actor.id, departmentId, title: action.title, description: action.description,
           category: legacyCategory(intake), intake, queueOwnerId: await queueOwner(tx, intake.queue),
-          tool: tool?.name ?? action.tool ?? "", toolId: tool?.id,
+          tool: toolName, toolId: tool?.id,
           approvalDepartmentId: needsDepartmentReview(intake) && tool?.owningDepartmentId !== departmentId ? tool?.owningDepartmentId ?? null : null,
           priority, neededBy: action.neededBy,
         }).returning();

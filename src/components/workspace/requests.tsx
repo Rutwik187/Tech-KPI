@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { useSearchParams } from 'next/navigation';
 import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CheckCheck, CircleHelp, Clock3, Download, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Ticket, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
 import type { DashboardData, Member, RequestCategory, RequestComment, RequestEvent, RequestPlan, TechRequest, WorkItem } from '@/lib/types';
-import { legacyCategory, needsDepartmentReview, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
+import { catalogueToolForProject, legacyCategory, needsDepartmentReview, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
 import { isOrgAdmin, leadsWork } from '@/lib/permissions';
 import { ADHOC_PROJECT_ID } from '@/lib/project-defaults';
 import { addWorkingHours, dateKey, getWorkCalendar } from '@/lib/kpi';
@@ -35,18 +35,6 @@ const TICKET_PRIORITIES = [
   { value: 'high', label: 'P2 · High' },
   { value: 'medium', label: 'P3 · Medium' },
   { value: 'low', label: 'P4 · Low' },
-];
-const HELP_DESK_TOOLS = [
-  ['DRR dashboard', 'Daily run rate by channel and SKU'],
-  ['Shopify', 'Website orders and products'],
-  ['CRM', 'Customers and follow-ups'],
-  ['Microsoft Planner', 'Plans, tasks, and boards'],
-  ['Meta Ads', 'Ad campaigns and reporting'],
-  ['Website', 'Online store and checkout'],
-  ['App', 'Mobile app'],
-  ['Google Sheets', 'Shared spreadsheets'],
-  ['PO tracking', 'Purchase orders and fulfilment'],
-  ['UG Helpdesk', 'Queries, requests, and complaints'],
 ];
 const categoryIcons: Record<RequestCategory, ReactNode> = {
   tool: <Wrench aria-hidden="true" />, feature: <Sparkles aria-hidden="true" />, change: <PencilLine aria-hidden="true" />, problem: <TriangleAlert aria-hidden="true" />,
@@ -855,19 +843,23 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
   const [workBlocked, setWorkBlocked] = useState('');
   const [toolSearch, setToolSearch] = useState('');
   const [toolName, setToolName] = useState('');
-  const [toolId, setToolId] = useState('');
+  const [targetId, setTargetId] = useState('');
   const selected = types.find(type => type.key === subtype);
   const tools = data.settings.helpdeskTools ?? [];
-  const selectedTool = tools.find(tool => tool.id === toolId);
-  const toolOptions = tools.length ? tools.map(tool => ({ value: tool.id, name: tool.name, hint: '' })) : HELP_DESK_TOOLS.map(([name, hint]) => ({ value: name, name, hint }));
-  const pickedTool = toolOptions.find(tool => tool.value === toolId);
+  const projects = data.helpdeskProjects ?? [];
+  const projectNames = new Set(projects.map(project => project.name.toLowerCase()));
+  const targets = [
+    ...projects.map(project => ({ id: project.id, name: project.name, projectId: project.id, tool: catalogueToolForProject(tools, project.name) })),
+    ...tools.filter(tool => !projectNames.has(tool.name.toLowerCase())).map(tool => ({ id: tool.id, name: tool.name, projectId: undefined, tool })),
+  ];
+  const target = targets.find(option => option.id === targetId);
   const requiresTool = selected?.key === 'q_howto' || selected?.category === 'complaint'
     || ['r_feature', 'r_change', 'r_access_tool', 'r_access_planner', 'r_data'].includes(subtype);
   const showTool = !!selected && !['r_tool', 'r_account'].includes(subtype);
-  const revealDetails = !!selected && (selected.key !== 'q_howto' || !!toolId);
+  const revealDetails = !!selected && (selected.key !== 'q_howto' || !!target || targetId === 'other');
   const departmentReview = selected && needsDepartmentReview(selected);
-  const requiresCatalogueTool = departmentReview && tools.some(tool => tool.owningDepartmentId);
-  const awaitsApproval = departmentReview && selectedTool?.owningDepartmentId && selectedTool.owningDepartmentId !== ownTeam?.id;
+  const requiresKnownTarget = departmentReview && tools.some(tool => tool.owningDepartmentId);
+  const awaitsApproval = departmentReview && target?.tool?.owningDepartmentId && target.tool.owningDepartmentId !== ownTeam?.id;
   const kinds = staff ? requestCategories : requestCategories.filter(c => requesterCategories.includes(c) || c.value === editing?.category);
   const [category, setCategory] = useState<RequestCategory>(editing?.category ?? 'tool');
   const [departmentId, setDepartmentId] = useState(editing?.departmentId ?? ownTeam?.id ?? '');
@@ -887,12 +879,13 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
     };
     if (!editing) {
       if (!selected || !canRaise || busy || uploading) return;
-      values.tool = showTool ? pickedTool?.name ?? toolName.trim() : '';
+      values.tool = showTool && targetId === 'other' ? toolName.trim() : '';
+      const source = showTool && target?.projectId ? { projectId: target.projectId } : showTool && target?.tool ? { toolId: target.tool.id } : {};
       values.neededBy = null;
       const blocked = fields.get('workBlocked');
       if (blocked) values.description += `\n\nWork blocked: ${blocked}`;
       const id = crypto.randomUUID();
-      if (!await mutate({ action: 'createTechRequest', id, subtype, ...(selectedTool && selected.key !== 'r_tool' ? { toolId: selectedTool.id } : {}), ...values }, files.length && live ? 'Ticket raised. Uploading your files…' : 'Ticket raised. You can follow it here.')) return;
+      if (!await mutate({ action: 'createTechRequest', id, subtype, ...source, ...values }, files.length && live ? 'Ticket raised. Uploading your files…' : 'Ticket raised. You can follow it here.')) return;
       if (files.length && live) {
         setUploading(true);
         const attached = await uploadFiles({ requestId: id }, files);
@@ -918,8 +911,8 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
   const canRaise = !!(departmentId && !noTeam && selected && priority && revealDetails
     && title.trim().length >= 3 && description.trim().length >= 10
     && (selected.category !== 'complaint' || workBlocked)
-    && (!requiresTool || pickedTool || (toolId === 'other' && toolName.trim()))
-    && (!requiresCatalogueTool || selectedTool));
+    && (!requiresTool || target || (targetId === 'other' && toolName.trim()))
+    && (!requiresKnownTarget || target));
   if (!editing) {
     const me = data.currentUser;
     const queue = selected?.queue ?? (ticketCategory === 'query' ? 'product' : ticketCategory === 'complaint' ? 'tech' : undefined);
@@ -946,7 +939,7 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
                 return <Button key={key} type="button" variant="outline" aria-pressed={ticketCategory === key} className={`intake-category intake-category-${key}`} onClick={() => {
                   if (ticketCategory === key) return;
                   setTicketCategory(key);
-                  if (toolId === 'none') setToolId('');
+                  if (targetId === 'none') setTargetId('');
                   setSubtype(key === 'query' ? types.find(type => type.key === 'q_howto')?.key ?? '' : '');
                   setPriority(key === 'query' ? 'low' : key === 'request' ? 'medium' : '');
                   setToolSearch('');
@@ -959,7 +952,7 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
             </div>
             <div className="intake-columns">
               <FormField>{ticketCategory ? ticketCategories[ticketCategory].label : 'Ticket'} type
-                <FormSelect required name="subtype" value={subtype} onValueChange={value => { setSubtype(value); setToolSearch(''); if (toolId === 'none') setToolId(''); }}>
+                <FormSelect required name="subtype" value={subtype} onValueChange={value => { setSubtype(value); setToolSearch(''); if (targetId === 'none') setTargetId(''); }}>
                   <option value="" disabled>Select type</option>
                   {types.filter(type => type.category === ticketCategory).map(type => <option key={type.key} value={type.key}>{type.label}</option>)}
                 </FormSelect>
@@ -980,29 +973,29 @@ export function TechRequestForm({ data, editing, staff = false, mutate, onClose,
           </IntakeSection>
           <IntakeSection number={3} title="Ticket information">
             {!selected && <p className="field-help">Choose a ticket type to see its fields.</p>}
-            {showTool && (subtype === 'q_howto' && !toolId ? <div className="intake-tool-field">
-              <label htmlFor="intake-tool-search">Which tool? <span aria-hidden="true">*</span></label>
+            {showTool && (subtype === 'q_howto' && !revealDetails ? <div className="intake-tool-field">
+              <label htmlFor="intake-tool-search">Which project or tool? <span aria-hidden="true">*</span></label>
               <div className="intake-tool-list">
-                <Input id="intake-tool-search" placeholder="Search tools…" value={toolSearch} onChange={event => setToolSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
-                <div role="group" aria-label="Tools">
-                  {toolOptions.filter(tool => `${tool.name} ${tool.hint}`.toLowerCase().includes(toolSearch.trim().toLowerCase())).map(tool =>
-                    <button key={tool.value} type="button" onClick={() => setToolId(tool.value)}>
-                      <span aria-hidden="true">{tool.name.split(' ').slice(0, 2).map(word => word[0]).join('')}</span>
-                      <span>{tool.name}{tool.hint && <small>{tool.hint}</small>}</span>
+                <Input id="intake-tool-search" placeholder="Search projects and tools…" value={toolSearch} onChange={event => setToolSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
+                <div role="group" aria-label="Projects and tools">
+                  {targets.filter(option => option.name.toLowerCase().includes(toolSearch.trim().toLowerCase())).map(option =>
+                    <button key={option.id} type="button" onClick={() => setTargetId(option.id)}>
+                      <span aria-hidden="true">{option.name.split(' ').slice(0, 2).map(word => word[0]).join('')}</span>
+                      <span>{option.name}</span>
                     </button>)}
-                  <button type="button" onClick={() => setToolId('other')}><span aria-hidden="true">+</span><span>Other</span></button>
+                  <button type="button" onClick={() => setTargetId('other')}><span aria-hidden="true">+</span><span>Other</span></button>
                 </div>
               </div>
-              <p className="field-help">Pick a tool to see the question fields.</p>
-            </div> : <FormField>Which tool or system?{!requiresTool && <span className="optional">optional</span>}
-              <FormSelect name="toolChoice" required={requiresTool} value={toolId} onValueChange={setToolId}>
-                <option value="" disabled={requiresTool}>Select tool</option>
+              <p className="field-help">Pick a project or tool to see the question fields.</p>
+            </div> : <FormField>Which project or tool?{!requiresTool && <span className="optional">optional</span>}
+              <FormSelect name="toolChoice" required={requiresTool} value={requiresKnownTarget && targetId === 'other' ? '' : targetId} onValueChange={setTargetId}>
+                <option value="" disabled={requiresTool}>Select project or tool</option>
                 {!requiresTool && <option value="none">No tool</option>}
-                {toolOptions.map(tool => <option key={tool.value} value={tool.value}>{tool.name}</option>)}
-                {!requiresCatalogueTool && <option value="other">Other</option>}
+                {targets.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                {!requiresKnownTarget && <option value="other">Other</option>}
               </FormSelect>
             </FormField>)}
-            {showTool && toolId === 'other' && <FormField>Tool name<Input required={requiresTool} maxLength={120} value={toolName} onChange={event => setToolName(event.target.value)} /></FormField>}
+            {showTool && targetId === 'other' && !requiresKnownTarget && <FormField>Project or tool name<Input required={requiresTool} maxLength={120} value={toolName} onChange={event => setToolName(event.target.value)} /></FormField>}
             {revealDetails && <>
               <FormField>Title<Input name="title" required minLength={3} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} autoComplete="off" /></FormField>
               {selected?.category === 'complaint' && <FormField>Is your work blocked?

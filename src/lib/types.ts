@@ -72,5 +72,7 @@ export interface Attachment { id: string; name: string; size: number; mimeType: 
 /** The ticket or bug a request became, as its requester may see it. */
 export interface RequestWork { key: string; type: WorkItem['type']; status: WorkItem['status']; assigneeId: string; assigneeName: string; dueDate: string | null; doneAt: string | null; }
 export interface DashboardData { currentUser: Member; members: Member[]; projects: Project[]; phases: Phase[]; items: WorkItem[]; requests: TicketRequest[]; dueDateRequests: DueDateRequest[]; activities: Activity[]; leaves: Leave[]; leaveRequests: LeaveRequest[]; holidays: Holiday[]; settings: Settings; mode: 'live' | 'demo'; departments: Department[]; techRequests: TechRequest[];
+  /** Active project names and IDs for the helpdesk picker. */
+  helpdeskProjects?: Pick<Project, 'id' | 'name'>[];
   /** True when nobody active has the project manager role. New requests then go straight to the tech lead. */
   noProjectManager?: boolean; }

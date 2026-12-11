@@ -1,4 +1,4 @@
-import { legacyCategory, needsDepartmentReview, ticketTypes } from '@/lib/helpdesk';
+import { catalogueToolForProject, legacyCategory, needsDepartmentReview, ticketTypes } from '@/lib/helpdesk';
 import type { BugStatus, DashboardData, Department, DueDateRequest, Holiday, Leave, Member, Project, RequestCategory, RequestEvent, RequestPlan, RequestWork, Role, Settings, TaskStatus, TechRequest, TicketRequest, WorkItem } from '@/lib/types';
 import { ADHOC_PROJECT_ID } from '@/lib/project-defaults';
 import { can, isOrgAdmin, isTechTeam, leadsWork, manageableRoles, refusal, aRole, ROLE_NAMES } from '@/lib/permissions';
@@ -367,7 +367,7 @@ export type Mutation =
   | ({ action: 'addHoliday' } & Omit<Holiday, 'id'>)
   | { action: 'deleteLeave'; ids: string[] }
   | { action: 'deleteHoliday'; id: string }
-  | ({ action: 'createTechRequest'; id?: string; tool?: string; subtype?: string; toolId?: string } & Omit<TechRequestInput, 'tool'>)
+  | ({ action: 'createTechRequest'; id?: string; tool?: string; subtype?: string; toolId?: string; projectId?: string } & Omit<TechRequestInput, 'tool'>)
   | { action: 'updateTechRequest'; id: string; patch: Partial<TechRequestInput> }
   | { action: 'withdrawTechRequest'; id: string }
   | { action: 'editTechRequest'; id: string; patch: Partial<TechRequestInput> }
@@ -717,16 +717,19 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
       const requestId = mutation.id ?? id;
       const intake = ticketTypes(next.settings).find(type => type.active && type.key === mutation.subtype);
       if (mutation.subtype && !intake) throw new Error('Choose an active ticket type.');
-      const tool = next.settings.helpdeskTools?.find(tool => tool.id === mutation.toolId);
+      const tools = next.settings.helpdeskTools ?? [];
+      const project = next.projects.find(project => project.id === mutation.projectId && !project.isArchived && !isAdhocProject(project));
+      if (mutation.projectId && !project) throw new Error('Choose an active Tech project.');
+      const tool = project ? catalogueToolForProject(tools, project.name) : tools.find(tool => tool.id === mutation.toolId);
       const approvalDepartmentId = intake && needsDepartmentReview(intake) && tool?.owningDepartmentId !== ownTeam ? tool?.owningDepartmentId : null;
       if (intake) {
-        if (mutation.toolId && !tool) throw new Error('Choose a tool from the current catalogue.');
-        if (needsDepartmentReview(intake) && !tool && next.settings.helpdeskTools?.some(option => option.owningDepartmentId)) {
-          throw new Error('Choose a tool or source from the catalogue so we can check who owns it.');
+        if (!project && mutation.toolId && !tool) throw new Error('Choose a tool from the current catalogue.');
+        if (needsDepartmentReview(intake) && !project && !tool && tools.some(option => option.owningDepartmentId)) {
+          throw new Error('Choose a Tech project or a tool from the catalogue so we can check who owns it.');
         }
-        if (intake.key === 'q_howto' && !fields.tool && !tool) throw new Error('Choose the tool you are asking about.');
-        if (intake.category === 'complaint' && !fields.tool && !tool) throw new Error('Enter the tool or system where the problem happened.');
-        fields.tool = tool?.name ?? fields.tool;
+        fields.tool = project?.name ?? tool?.name ?? fields.tool;
+        if (intake.key === 'q_howto' && !fields.tool) throw new Error('Choose the project or tool you are asking about.');
+        if (intake.category === 'complaint' && !fields.tool) throw new Error('Choose the project or tool where the problem happened.');
         fields.category = legacyCategory(intake);
       }
       if (!intake && !requesterCategories.some(c => c.value === fields.category)) throw new Error('Choose New tool or New feature.');
@@ -916,7 +919,9 @@ export function viewAs(data: DashboardData, viewerId: string | null): DashboardD
   if (viewer.role === 'requester') {
     // Their own and their team's requests, each with a summary of the work it became. Nothing from the tech team's side.
     const techRequests = data.techRequests.filter(r => r.requesterId === viewer.id || (!!viewer.departmentId && r.departmentId === viewer.departmentId)).map(r => forRequester({ ...r, work: requestWork(data, r) }));
-    return { ...data, ...requestsOnly, currentUser: viewer, techRequests };
+    return { ...data, ...requestsOnly, currentUser: viewer, techRequests,
+      helpdeskProjects: data.projects.filter(project => !project.isArchived && !isAdhocProject(project)).map(({ id, name }) => ({ id, name })),
+    };
   }
   const items = data.items.filter(item => item.assigneeId === viewer.id);
   const requests = data.requests.filter(request => request.requesterId === viewer.id);
