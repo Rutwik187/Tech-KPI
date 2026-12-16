@@ -115,9 +115,11 @@ export function LoginForm({ configured, oauthError }: { configured: boolean; oau
                   <AlertDescription>Microsoft sign-in is being connected. Please contact your admin.</AlertDescription>
                 </Alert>
               )}
-              <Button variant="outline" size="lg" asChild>
-                <Link href="/demo/dashboard">Explore demo<ArrowUpRight aria-hidden="true" /></Link>
-              </Button>
+              {process.env.NODE_ENV === 'development' && (
+                <Button variant="outline" size="lg" asChild>
+                  <Link href="/demo/dashboard">Explore demo<ArrowUpRight aria-hidden="true" /></Link>
+                </Button>
+              )}
             </div>
             <p className="login-help">Need access? Ask your admin to add your work email.</p>
           </div>

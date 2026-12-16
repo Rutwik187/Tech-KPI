@@ -141,7 +141,9 @@ test('signed-out visitors are sent to the login page for protected workspaces', 
   await expect(page.getByRole('button', { name: /Microsoft/i })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await expect(page.getByLabel('Work email')).toHaveCount(0);
-  await expect(page.getByRole('link', { name: /Explore demo/ })).toHaveAttribute('href', '/demo/dashboard');
+  const demo = page.getByRole('link', { name: /Explore demo/ });
+  if (process.env.TEST_PRODUCTION === '1') await expect(demo).toHaveCount(0);
+  else await expect(demo).toHaveAttribute('href', '/demo/dashboard');
 });
 
 test('theme choices persist across login and demo and follow the system without hydration errors', async ({ page }) => {
@@ -160,7 +162,7 @@ test('theme choices persist across login and demo and follow the system without 
   await expect(html).toHaveClass(/\bdark\b/);
   await page.reload();
   await expect(html).toHaveClass(/\bdark\b/);
-  await page.getByRole('link', { name: /Explore demo/ }).click();
+  await page.goto('/demo/dashboard');
   await expect(page).toHaveURL(/\/demo\/dashboard$/);
   await expect(html).toHaveClass(/\bdark\b/);
   await page.emulateMedia({ colorScheme: 'dark' });
