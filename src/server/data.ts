@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { headers } from "next/headers";
+import { productLead } from "./product-lead";
 import { db } from "@/db";
 import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, settings, techRequests, ticketRequests, user, workItems } from "@/db/schema";
 import type { DashboardData, DueDateRequest, Member, RequestComment, RequestEvent, Role, TechRequest, TicketRequest, WorkItem } from "@/lib/types";
@@ -56,8 +57,10 @@ const HIDDEN_EVENTS = new Set(["tech_request.commented", "tech_request.comment_r
  * New ones come first, then the newest. A requester gets public comments only, and history without tech-side notes.
  */
 async function loadTechRequests(where: SQL | undefined, limit: number, viewer: Role, viewerId?: string): Promise<TechRequest[]> {
-  const rows = await db.select({ request: techRequests, requesterName: user.name, item: workItems, assigneeName: assignee.name })
+  const holder = alias(user, "holder");
+  const rows = await db.select({ queueOwnerName: holder.name, request: techRequests, requesterName: user.name, item: workItems, assigneeName: assignee.name })
     .from(techRequests).innerJoin(user, eq(user.id, techRequests.requesterId))
+    .leftJoin(holder, eq(holder.id, techRequests.queueOwnerId))
     .leftJoin(workItems, eq(workItems.id, techRequests.itemId)).leftJoin(assignee, eq(assignee.id, workItems.assigneeId))
     .where(where).orderBy(sql`${techRequests.status} IN ('new', 'forwarded') DESC`, desc(techRequests.createdAt)).limit(limit);
   const ids = rows.map(({ request }) => request.id);
@@ -94,11 +97,11 @@ async function loadTechRequests(where: SQL | undefined, limit: number, viewer: R
     history.set(event.entityId, list);
   }
   const files = new Map(fileCounts.map((row) => [row.requestId, row.count]));
-  return rows.map(({ request, requesterName, item, assigneeName }) => ({
+  return rows.map(({ request, requesterName, item, assigneeName, queueOwnerName }) => ({
     id: request.id, key: `REQ-${String(request.sequence).padStart(3, "0")}`, requesterId: request.requesterId, requesterName, departmentId: request.departmentId,
     title: request.title, description: request.description, category: request.category, tool: request.tool, priority: request.priority, neededBy: request.neededBy,
     toolId: request.toolId, approvalDepartmentId: request.approvalDepartmentId, departmentApprovedAt: request.departmentApprovedAt?.toISOString() ?? null,
-    intake: requester && request.requesterId !== viewerId ? hidePersonalAnswers(request.intake) : request.intake, queueOwnerId: request.queueOwnerId, productApprovedAt: request.productApprovedAt?.toISOString() ?? null,
+    intake: requester && request.requesterId !== viewerId ? hidePersonalAnswers(request.intake) : request.intake, queueOwnerName, queueOwnerId: request.queueOwnerId, productApprovedAt: request.productApprovedAt?.toISOString() ?? null,
     status: request.status, forwardedById: request.forwardedById, forwardedAt: request.forwardedAt?.toISOString() ?? null,
     reviewedById: request.reviewedById, reviewedAt: request.reviewedAt?.toISOString() ?? null, reviewNote: request.reviewNote,
     itemId: request.itemId, createdAt: request.createdAt.toISOString(), updatedAt: request.updatedAt.toISOString(),
@@ -151,12 +154,15 @@ async function loadRequesterData(currentUser: Member): Promise<DashboardData> {
  * Names of requesters, commenters, and developers come with each request, so no list of people is needed.
  */
 async function loadManagerData(currentUser: Member): Promise<DashboardData> {
-  const [departmentRows, settingRows, requests] = await Promise.all([
+  const [departmentRows, settingRows, requests, lead, helpdeskProjects] = await Promise.all([
     loadDepartments(), db.select().from(settings).where(eq(settings.id, 1)), loadTechRequests(sql`(${techRequests.intake} IS NULL OR ${techRequests.intake}->>'queue' = 'product')`, 500, "project_manager"),
+    productLead(db),
+    db.select({ id: projects.id, name: projects.name }).from(projects)
+      .where(and(eq(projects.isArchived, false), eq(projects.isAdhoc, false))).orderBy(asc(projects.name)),
   ]);
   return {
     currentUser, members: [currentUser], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [],
-    settings: withDefaults(settingRows[0]?.value), mode: "live", departments: departmentRows, techRequests: requests,
+    settings: withDefaults(settingRows[0]?.value), mode: "live", departments: departmentRows, techRequests: requests, productTechLead: lead?.name, helpdeskProjects,
   };
 }
 

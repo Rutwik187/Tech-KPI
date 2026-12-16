@@ -17,6 +17,7 @@ export type Capability =
   | 'people.manage'     // Add and change people. Which roles depends on `manageableRoles`.
   | 'work.manage'       // Every ticket, bug, project, approval, leave record, and score.
   | 'settings.manage'   // Working hours, score weights, bug targets, and holidays.
+  | 'product.raise'     // Send Product tickets directly to the designated Tech lead.
   | 'requests.review'   // Correct, forward, and decline new requests.
   | 'requests.assign'   // Assign, decline, and send back requests, at any review stage.
   | 'requests.raise'    // Raise requests for a team outside tech.
@@ -25,7 +26,7 @@ export type Capability =
 const ROLE_CAPABILITIES: Record<Role, readonly Capability[]> = {
   admin: ['org.manage', 'activity.view', 'people.manage', 'work.manage', 'settings.manage', 'requests.review', 'requests.assign'],
   tech_lead: ['people.manage', 'work.manage', 'settings.manage', 'requests.review', 'requests.assign'],
-  project_manager: ['requests.review'],
+  project_manager: ['requests.review', 'product.raise'],
   developer: ['work.own'],
   requester: ['requests.raise'],
 };
@@ -37,7 +38,7 @@ export const ROLE_NAMES: Record<Role, string> = { admin: 'Admin', tech_lead: 'Te
 export const ROLE_HELP: Record<Role, string> = {
   admin: 'Admins can do everything: people and roles, teams outside tech, who can sign in, the activity log, and all of the tech lead’s work.',
   tech_lead: 'The tech lead runs the tech team: tickets, bugs, projects, approvals, leave, KPI settings, and assigning requests. They add developers and Product managers.',
-  project_manager: 'Product managers answer queries and approve requests for features, tools, and changes before handing them to Tech.',
+  project_manager: 'Product managers review requests, answer queries and assign tickets directly to the Tech lead.',
   developer: 'Developers see and update their own tickets and bugs, and can request tickets and leave for themselves.',
   requester: 'People from other teams, such as Sales, raise requests for their team and follow them. They see their team’s requests, never tickets or scores.',
 };
@@ -83,6 +84,7 @@ export const ACTION_CAPABILITY = {
   createMember: ['people.manage'], updateMember: ['people.manage'], removeMember: ['people.manage'],
   saveSettings: ['settings.manage'], addHoliday: ['settings.manage'], deleteHoliday: ['settings.manage'],
   createDepartment: ['org.manage'], updateDepartment: ['org.manage'],
+  raiseProductTicket: ['product.raise'],
   createTechRequest: ['requests.raise'], updateTechRequest: ['requests.raise'], withdrawTechRequest: ['requests.raise'],
   editTechRequest: ['requests.review'], forwardTechRequest: ['requests.review'], declineTechRequest: ['requests.review'],
   approveProductRequest: ['requests.review'], answerQuery: ['requests.review'], respondToAnswer: ['requests.raise'], rerouteTicket: ['requests.review'],
@@ -106,6 +108,7 @@ export const DENIED: Record<Capability, string> = {
   'people.manage': 'Only an admin or the tech lead can change people.',
   'work.manage': 'Only the tech lead or an admin can make this change.',
   'settings.manage': 'Only the tech lead or an admin can change settings.',
+  'product.raise': 'Only a Product manager can raise a Product ticket.',
   'requests.review': 'Only a Product manager, the tech lead, or an admin can review requests.',
   'requests.assign': 'Only the tech lead or an admin can assign requests.',
   'requests.raise': 'Requests come from other teams. Add a ticket instead.',

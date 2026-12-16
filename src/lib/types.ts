@@ -49,7 +49,7 @@ export interface TechRequest {
   title: string; description: string; category: RequestCategory; tool: string; priority: Priority; neededBy: string | null;
   intake?: import('./helpdesk-form').TicketIntake | null;
   toolId?: string | null; approvalDepartmentId?: string | null; departmentApprovedAt?: string | null;
-  queueOwnerId?: string | null; productApprovedAt?: string | null;
+  queueOwnerName?: string | null; queueOwnerId?: string | null; productApprovedAt?: string | null;
   status: TechRequestStatus; forwardedById: string | null; forwardedAt: string | null;
   reviewedById: string | null; reviewedAt: string | null; reviewNote: string | null;
   itemId: string | null; work: RequestWork | null; createdAt: string; updatedAt: string;
@@ -72,6 +72,7 @@ export interface Attachment { id: string; name: string; size: number; mimeType: 
 /** The ticket or bug a request became, as its requester may see it. */
 export interface RequestWork { key: string; type: WorkItem['type']; status: WorkItem['status']; assigneeId: string; assigneeName: string; dueDate: string | null; doneAt: string | null; }
 export interface DashboardData { currentUser: Member; members: Member[]; projects: Project[]; phases: Phase[]; items: WorkItem[]; requests: TicketRequest[]; dueDateRequests: DueDateRequest[]; activities: Activity[]; leaves: Leave[]; leaveRequests: LeaveRequest[]; holidays: Holiday[]; settings: Settings; mode: 'live' | 'demo'; departments: Department[]; techRequests: TechRequest[];
+  productTechLead?: string;
   /** Active project names and IDs for the helpdesk picker. */
   helpdeskProjects?: Pick<Project, 'id' | 'name'>[];
   /** True when nobody active has the project manager role. New requests then go straight to the tech lead. */

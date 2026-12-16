@@ -1,3 +1,4 @@
+import { productLead } from "./product-lead";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, ne, notInArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
@@ -16,7 +17,7 @@ import type { DataAction } from "./validation";
 import { DEFAULT_SETTINGS } from "./default-settings";
 import { creditedAt, dateKey, dueDateAfterHours, isWorkingDay, shiftDate, workingHoursBetween, type WorkCalendar } from "@/lib/kpi/calendar";
 import { linkMicrosoftAccount } from "./microsoft-accounts";
-import { catalogueToolForProject, legacyCategory, legacyTicketTypes, needsDepartmentReview, ticketTypes, type TicketQueue } from "@/lib/helpdesk";
+import { productIntake, catalogueToolForProject, legacyCategory, legacyTicketTypes, needsDepartmentReview, ticketTypes, type TicketQueue } from "@/lib/helpdesk";
 import { canFastTrackChange, needsCostApproval, sameTicketAnswers, ticketFields, ticketWorkDescription, validateTicketAnswers } from "@/lib/helpdesk-form";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 
@@ -307,6 +308,12 @@ function activeTicketType(config: typeof DEFAULT_SETTINGS, key?: string) {
   return type;
 }
 
+async function requiredProductLead(tx: Tx) {
+  const lead = await productLead(tx);
+  if (!lead) throw new AppError("The designated Tech lead is unavailable. Ask an admin to check the account.", 409);
+  return lead;
+}
+
 async function queueOwner(tx: Tx, queue: TicketQueue) {
   const role = queue === "product" ? "project_manager" : "tech_lead";
   const [owner] = await tx.select({ id: user.id }).from(user).leftJoin(memberProfiles, eq(memberProfiles.userId, user.id))
@@ -460,6 +467,36 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         await tx.delete(ticketRequests).where(eq(ticketRequests.id, request.id));
         break;
       }
+      case "raiseProductTicket": {
+        const lead = await requiredProductLead(tx);
+        await assertNeededBy(tx, action.neededBy);
+        let linkedTicket: string | undefined;
+        if (action.linkedId) {
+          const linked = await openTechRequest(tx, action.linkedId, ["new", "forwarded", "assigned"]);
+          if (linked.intake?.queue !== "product" || !await canSeeRequest(tx, actor, linked)) throw new AppError("Choose a Product ticket.", 403);
+          linkedTicket = "REQ-" + String(linked.sequence).padStart(3, "0");
+        }
+        // Product managers have no department on their profiles. Record the origin on the ticket.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(7201204)`);
+        let [team] = await tx.select().from(departments).where(sql`lower(${departments.name}) = 'product'`);
+        if (!team) {
+          const [last] = await tx.select().from(departments).orderBy(desc(departments.position)).limit(1);
+          [team] = await tx.insert(departments).values({ name: "Product", position: (last?.position ?? -1) + 1 }).returning();
+          await audit(tx, actor, team.id, "department.created", { name: team.name });
+        }
+        if (team.isArchived) throw new AppError("Ask an admin to restore the Product team.", 409);
+        const intake = productIntake(action.task, linkedTicket);
+        const [created] = await tx.insert(techRequests).values({
+          id: action.id, departmentId: team.id, requesterId: actor.id, title: action.title, description: action.description,
+          intake, category: action.task, priority: action.priority, tool: action.tool, neededBy: action.neededBy,
+          status: "forwarded", forwardedAt: new Date(), forwardedById: actor.id, queueOwnerId: lead.id,
+        }).onConflictDoNothing().returning({ id: techRequests.id });
+        if (!created) throw new AppError("This ticket was already sent.", 409);
+        await audit(tx, actor, action.id, "tech_request.created", { departmentId: team.id, subtype: intake.key, linkedTicket });
+        await audit(tx, actor, action.id, "tech_request.forwarded", { owner: lead.name });
+        await tell({ kind: "request.forwarded", requestId: action.id });
+        break;
+      }
       case "createTechRequest": {
         const legacyKind = action.category && REQUESTER_KINDS.includes(action.category) ? legacyTicketTypes[action.category] : undefined;
         const config = await helpdeskSettings(tx);
@@ -573,7 +610,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }
         const now = new Date();
         await tx.update(techRequests).set({ productApprovedAt: now, updatedAt: now, ...(action.smallChange ? {
-          status: "forwarded", forwardedById: actor.id, forwardedAt: now, queueOwnerId: await queueOwner(tx, "tech"), priority: action.priority,
+          status: "forwarded", forwardedById: actor.id, forwardedAt: now, queueOwnerId: (await productLead(tx))?.id ?? await queueOwner(tx, "tech"), priority: action.priority,
         } : {}) }).where(eq(techRequests.id, request.id));
         await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.note, internal: true });
         await audit(tx, actor, request.id, "tech_request.product_approved", { smallChange: !!action.smallChange, ...(action.costApproved ? { costApproved: true } : {}) });
@@ -601,7 +638,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         break;
       }
       case "answerQuery": {
-        const request = await openTechRequest(tx, action.id, ["new"]);
+        const request = await openTechRequest(tx, action.id, ["new", "forwarded"]);
         requireQueueAccess(actor, request);
         if (request.intake?.category !== "query") throw new AppError("Only queries can be answered.", 409);
         const [comment] = await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.body, internal: false }).returning();
@@ -612,7 +649,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
       }
       case "respondToAnswer": {
         const request = await openTechRequest(tx, action.id, ["answered"], actor.id);
-        await tx.update(techRequests).set({ status: action.accepted ? "closed" : "new", updatedAt: new Date() }).where(eq(techRequests.id, request.id));
+        await tx.update(techRequests).set({ status: action.accepted ? "closed" : request.intake?.forInput ? "forwarded" : "new", updatedAt: new Date() }).where(eq(techRequests.id, request.id));
         await audit(tx, actor, request.id, action.accepted ? "tech_request.closed" : "tech_request.reopened", {});
         if (!action.accepted) await tell({ kind: "request.created", requestId: request.id });
         break;
@@ -644,7 +681,12 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
       case "forwardTechRequest": {
         const request = await openTechRequest(tx, action.id, ["new"]);
         requireQueueAccess(actor, request);
-        if (request.intake) {
+        if (action.forInput) {
+          if (actor.role !== "project_manager" || request.intake?.queue !== "product" || request.intake.fromProduct) {
+            throw new AppError("Only a Product manager can send a Product ticket for input.", 403);
+          }
+          requireReason(action.note);
+        } else if (request.intake && !request.intake.fromProduct) {
           if (request.intake.queue !== "product" || request.intake.category === "query") {
             throw new AppError("Change the ticket type to move this ticket to another queue.", 409);
           }
@@ -654,11 +696,16 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }
         const now = new Date();
         const priority = action.priority && action.priority !== request.priority ? { priority: action.priority } : {};
-        await tx.update(techRequests).set({ status: "forwarded", forwardedById: actor.id, forwardedAt: now, updatedAt: now, ...(request.intake ? { queueOwnerId: await queueOwner(tx, "tech") } : {}), ...priority }).where(eq(techRequests.id, request.id));
+        const lead = action.forInput || request.intake?.fromProduct ? await requiredProductLead(tx) : await productLead(tx);
+        await tx.update(techRequests).set({
+          status: "forwarded", forwardedById: actor.id, forwardedAt: now, updatedAt: now,
+          queueOwnerId: lead?.id ?? await queueOwner(tx, "tech"), ...priority,
+          ...(action.forInput && request.intake ? { intake: { ...request.intake, forInput: true } } : {}),
+        }).where(eq(techRequests.id, request.id));
         // A note for the tech lead stays on the tech side.
         const note = action.note?.trim();
         if (note) await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: note, internal: true });
-        await audit(tx, actor, request.id, "tech_request.forwarded", { ...(priority.priority ? { priorityFrom: request.priority, priorityTo: priority.priority } : {}) }, note);
+        await audit(tx, actor, request.id, "tech_request.forwarded", { owner: lead?.name, ...(priority.priority ? { priorityFrom: request.priority, priorityTo: priority.priority } : {}) }, note);
         await tell({ kind: "request.forwarded", requestId: request.id, note });
         break;
       }
@@ -666,7 +713,15 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         const request = await openTechRequest(tx, action.id, ["forwarded"]);
         requireQueueAccess(actor, request);
         const now = new Date();
-        await tx.update(techRequests).set({ status: "new", forwardedById: null, forwardedAt: null, updatedAt: now, ...(request.intake ? { queueOwnerId: await queueOwner(tx, "product") } : {}) }).where(eq(techRequests.id, request.id));
+        const [sender] = request.forwardedById ? await tx.select({ id: user.id }).from(user)
+          .innerJoin(memberProfiles, eq(memberProfiles.userId, user.id))
+          .where(and(eq(user.id, request.forwardedById), eq(user.role, "project_manager"),
+            eq(memberProfiles.isActive, true), sql`${user.banned} IS NOT TRUE`)) : [];
+        await tx.update(techRequests).set({
+          status: "new", forwardedById: null, forwardedAt: null, updatedAt: now,
+          queueOwnerId: sender?.id ?? await queueOwner(tx, "product"),
+          ...(request.intake?.forInput ? { intake: { ...request.intake, forInput: false } } : {}),
+        }).where(eq(techRequests.id, request.id));
         await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.reason, internal: true });
         await audit(tx, actor, request.id, "tech_request.returned", { forwardedById: request.forwardedById }, action.reason);
         await tell({ kind: "request.returned", requestId: request.id, reason: action.reason });
@@ -678,6 +733,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         if (request.approvalDepartmentId && !request.departmentApprovedAt) {
           throw new AppError("The department that owns this tool must approve the ticket before assignment.", 409);
         }
+        if (request.intake?.forInput) throw new AppError("Send this ticket back to Product for approval before assigning work.", 409);
         if (request.intake?.category === "query") throw new AppError("Answer the query or change its ticket type.", 409);
         if (request.intake?.queue === "product" && request.status !== "forwarded") {
           throw new AppError("This ticket needs to reach the Tech queue before assignment.", 409);

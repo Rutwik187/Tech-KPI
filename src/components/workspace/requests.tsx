@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { useSearchParams } from 'next/navigation';
 import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CircleHelp, Clock3, Download, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Ticket, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
 import type { DashboardData, Member, RequestCategory, RequestComment, RequestEvent, RequestPlan, TechRequest, WorkItem } from '@/lib/types';
-import { catalogueToolForProject, legacyCategory, needsDepartmentReview, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
+import { productTasks, type ProductTask, catalogueToolForProject, legacyCategory, needsDepartmentReview, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
 import { canFastTrackChange, detailPrompt, EXPECTED_IMPACTS, filedAnswers, FULLY_BLOCKED, needsCostApproval, sameTicketAnswers, ticketFields, validateTicketAnswers, type TicketAnswers } from '@/lib/helpdesk-form';
 import { HelpdeskFields } from './helpdesk-fields';
 import { isOrgAdmin, leadsWork } from '@/lib/permissions';
@@ -104,11 +104,13 @@ function RequestProgress({ data, request }: { data: DashboardData; request: Tech
     const { category, queue } = request.intake;
     const smallChange = request.history.some(event => event.action === 'tech_request.product_approved' && event.payload.smallChange);
     const productStage = !request.productApprovedAt ? 'Approval' : !request.sharedPlan ? 'Ideation' : 'Discussion';
-    const steps = category === 'query' ? ['Raised', queue === 'product' ? 'Product manager' : 'Tech lead', 'Answered']
-      : queue === 'product' && category === 'request' && !smallChange ? ['Raised', 'Approval', 'Ideation', 'Discussion', 'Tech', 'Done']
+    const steps = category === 'query' ? ['Raised', queue === 'product' && !request.intake.forInput ? 'Product manager' : 'Tech lead', 'Answered']
+      : queue === 'product' && category === 'request' && !smallChange && !request.intake.fromProduct && !request.intake.forInput ? ['Raised', 'Approval', 'Ideation', 'Discussion', 'Tech', 'Done']
       : category === 'complaint' ? ['Raised', 'Tech', 'Fixing', 'Verify', 'Closed']
+      : request.intake.fromProduct && stage === 'with_pm' ? ['Raised', 'Product', 'Tech', 'Done']
       : request.approvalDepartmentId ? ['Raised', 'Approval', 'Tech', 'Done'] : ['Raised', 'Tech', 'Done'];
     const active = category === 'query' ? (stage === 'answered' || stage === 'closed' ? 'Answered' : steps[1])
+      : stage === 'with_pm' && request.intake.fromProduct ? 'Product'
       : stage === 'with_pm' ? productStage
       : stage === 'waiting_approval' ? 'Approval'
       : stage === 'done' ? steps.at(-1)
@@ -119,6 +121,8 @@ function RequestProgress({ data, request }: { data: DashboardData; request: Tech
     const instruction = stage === 'waiting_approval' ? 'The team lead who owns this tool or data reviews it before Tech takes it.'
       : stage === 'answered' ? 'Read the answer and let the queue owner know if it helped.'
       : stage === 'closed' ? 'The query is closed.'
+      : stage === 'with_pm' && request.intake.fromProduct ? 'Update the details and send the ticket back to Tech.'
+      : stage === 'with_lead' && request.intake.forInput ? 'The Tech lead will review the question and reply or send it back to Product.'
       : stage === 'with_pm' && category === 'request' ? (productStage === 'Approval' ? 'The Product manager reviews this with the CEO.'
         : productStage === 'Ideation' ? 'The Product manager is preparing a plan.' : request.sharedPlan?.confirmedAt ? 'The Product manager can now hand the confirmed plan to Tech.' : 'Review the plan before Product sends it to Tech.')
       : stage === 'with_pm' && category === 'query' ? 'The Product manager will reply here.'
@@ -227,7 +231,7 @@ function requesterTicketOwner(data: DashboardData, request: TechRequest, stage: 
     if (request.sharedPlan && !request.sharedPlan.confirmedAt) return request.requesterId === data.currentUser.id ? 'Your review' : `${request.requesterName}’s review`;
     return 'Product manager';
   }
-  return requestWork(data, request)?.assigneeName ?? 'Tech lead';
+  return requestWork(data, request)?.assigneeName ?? request.queueOwnerName ?? 'Tech lead';
 }
 
 function requesterTicketClosedAt(data: DashboardData, request: TechRequest, stage: RequestStage) {
@@ -292,7 +296,7 @@ export function MyRequests({ data, onOpen }: { data: DashboardData; onOpen: Open
   </>;
 }
 
-type InboxTab = 'approval' | 'answered' | 'with_pm' | 'with_lead' | 'active' | 'done' | 'declined' | 'all';
+type InboxTab = 'product' | 'approval' | 'answered' | 'with_pm' | 'with_lead' | 'active' | 'done' | 'declined' | 'all';
 const ALL_STAGES: RequestStage[] = ['with_pm', 'with_lead', 'assigned', 'in_progress', 'checking', 'done', 'declined', 'answered', 'closed', 'waiting_approval'];
 /** The tabs in the order each person works: a project manager starts with new requests, the tech lead with forwarded ones. */
 function inboxTabs(lead: boolean, noManager = false): { id: InboxTab; label: string; stages: RequestStage[] }[] {
@@ -300,7 +304,7 @@ function inboxTabs(lead: boolean, noManager = false): { id: InboxTab; label: str
   const tl = { id: 'with_lead' as const, label: lead ? 'To assign' : 'With tech lead', stages: ['with_lead'] as RequestStage[] };
   // With no project manager, new requests wait for the tech lead, so the project manager tab would always be empty.
   return [...(lead ? noManager ? [tl] : [tl, pm] : [pm, tl]),
-    ...(lead ? [{ id: 'approval' as const, label: 'Department approval', stages: ['waiting_approval'] as RequestStage[] }] : []),
+    ...(lead ? [{ id: 'product' as const, label: 'From Product', stages: ['with_lead'] as RequestStage[] }, { id: 'approval' as const, label: 'Department approval', stages: ['waiting_approval'] as RequestStage[] }] : []),
     { id: 'answered', label: 'Answered', stages: ['answered'] },
     { id: 'active', label: 'In progress', stages: ['assigned', 'in_progress', 'checking'] },
     { id: 'done', label: 'Closed', stages: ['done', 'closed'] },
@@ -445,9 +449,9 @@ function TechQueue({ data, onOpen, onAct, onOpenItem, busy }: InboxProps) {
   const needle = search.trim().toLowerCase();
   const base = data.techRequests.filter(r => (teamId === 'all' || r.departmentId === teamId)
     && (!needle || `${r.key} ${r.title} ${r.description} ${r.requesterName} ${r.tool}`.toLowerCase().includes(needle)));
-  const inTab = (request: TechRequest, id: InboxTab) => tabs.find(t => t.id === id)!.stages.includes(stageOf(request));
+  const inTab = (request: TechRequest, id: InboxTab) => tabs.find(t => t.id === id)!.stages.includes(stageOf(request)) && (id !== 'product' || request.status === 'forwarded');
   const urgency = (request: TechRequest) => priorities.indexOf(request.priority);
-  const reviewing = tab === 'with_pm' || tab === 'with_lead';
+  const reviewing = tab === 'with_pm' || tab === 'with_lead' || tab === 'product';
   const shown = base.filter(r => inTab(r, tab)).sort((a, b) => reviewing
     ? urgency(b) - urgency(a) || (a.neededBy ?? '9999').localeCompare(b.neededBy ?? '9999') || (a.forwardedAt ?? a.createdAt).localeCompare(b.forwardedAt ?? b.createdAt)
     : b.updatedAt.localeCompare(a.updatedAt));
@@ -461,6 +465,7 @@ function TechQueue({ data, onOpen, onAct, onOpenItem, busy }: InboxProps) {
 
   const actions = (request: TechRequest) => {
     const can = requestPermissions(data, request);
+    if (request.intake?.forInput && can.sendBack) return <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('sendBack', request)}>Send back</Button>;
     if (!can.decline && !can.forward && !can.assign) return undefined;
     return <>
       {can.decline && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('decline', request)}><X data-icon="inline-start" />Decline</Button>}
@@ -523,7 +528,9 @@ function eventText(data: DashboardData, request: TechRequest, event: RequestEven
       const fields = Array.isArray(event.payload.changes) ? event.payload.changes.map(key => FIELD_WORDS[String(key)]).filter(Boolean) : [];
       return fields.length ? `changed ${fields.length > 1 ? `${fields.slice(0, -1).join(', ')} and ${fields.at(-1)}` : fields[0]}` : 'changed the request';
     }
-    case 'tech_request.forwarded': return `forwarded it to the tech lead${typeof event.payload.priorityTo === 'string' ? ` as ${event.payload.priorityTo}` : ''}`;
+    case 'tech_request.forwarded':
+      if (typeof event.payload.owner === 'string') return 'assigned it to ' + event.payload.owner;
+      return `forwarded it to the tech lead${typeof event.payload.priorityTo === 'string' ? ` as ${event.payload.priorityTo}` : ''}`;
     case 'tech_request.returned': return 'sent it back to the project manager';
     case 'tech_request.assigned': {
       const owner = typeof event.payload.assigneeId === 'string' ? findMember(data, event.payload.assigneeId)?.name : undefined;
@@ -558,7 +565,7 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
     try { await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}?${REQUEST_PARAM}=${encodeURIComponent(request.key)}`); toast.success('Link copied'); }
     catch { toast.error('Could not copy the link.'); }
   }
-  const next = can.edit || can.forward || can.assign || can.decline || can.sendBack || can.change || can.approve || can.answer || can.respond || can.reroute || can.departmentApproval;
+  const next = can.forInput || can.edit || can.forward || can.assign || can.decline || can.sendBack || can.change || can.approve || can.answer || can.respond || can.reroute || can.departmentApproval;
   return <Modal title={request.key} subtitle="Request" onClose={onClose} drawer titleIcon={<Inbox className="drawer-kind-icon" aria-hidden="true" />}
     headerActions={<Button variant="ghost" size="icon-sm" onClick={() => void copyLink()} aria-label={`Copy link to ${request.key}`} title="Copy link"><Link2 /></Button>}>
     <div className="item-drawer-body request-drawer-body">
@@ -577,7 +584,7 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
           <Button variant="outline" size="sm" disabled={busy} onClick={() => void mutate({ action: 'respondToAnswer', id: request.id, accepted: false }, 'Query reopened')}>Not answered</Button>
         </>}
         {can.assign && <Button size="sm" disabled={busy} onClick={() => onAct('assign', request)}><Check data-icon="inline-start" />Assign to a developer</Button>}
-        {can.forward && <Button size="sm" disabled={busy} onClick={() => onAct('forward', request)}><Forward data-icon="inline-start" />Forward to the tech lead</Button>}
+        {(can.forward || can.forInput) && <Button size="sm" disabled={busy || (can.forInput && !data.productTechLead)} onClick={() => onAct('forward', request)}><Forward data-icon="inline-start" />{data.productTechLead ? 'Assign to ' + data.productTechLead : can.forInput ? 'Tech lead unavailable' : 'Forward to the tech lead'}</Button>}
         {can.edit && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('edit', request)}><Pencil data-icon="inline-start" />Edit</Button>}
         {can.sendBack && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('sendBack', request)}><Undo2 data-icon="inline-start" />Send back</Button>}
         {can.decline && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('decline', request)}><X data-icon="inline-start" />Decline</Button>}
@@ -596,6 +603,8 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
         <div className="detail-fact"><span className="detail-fact-label">Raised</span><strong className="detail-fact-value">{displayDateTime(request.createdAt)}</strong></div>
         <div className={clsx('detail-fact', late && 'detail-fact-late')}><span className="detail-fact-label">Needed by</span><strong className="detail-fact-value">{request.neededBy ? displayDate(request.neededBy, { weekday: 'short', year: 'numeric' }) : 'No date'}</strong></div>
         <div className="detail-fact"><span className="detail-fact-label">Tool or system</span><strong className="detail-fact-value">{request.tool || '—'}</strong></div>
+        {stage === 'with_lead' && request.queueOwnerName && <div className="detail-fact"><span className="detail-fact-label">Assigned to</span><strong className="detail-fact-value">{request.queueOwnerName}</strong></div>}
+        {request.intake?.linkedTicket && <div className="detail-fact"><span className="detail-fact-label">Linked ticket</span><Link className="underline" href={routeFor(data, 'requests') + '?request=' + request.intake.linkedTicket}>{request.intake.linkedTicket}</Link></div>}
         {request.forwardedAt && <div className="detail-fact"><span className="detail-fact-label">Forwarded</span><strong className="detail-fact-value">{displayDateTime(request.forwardedAt)}{forwardedBy && <small> · by {forwardedBy}</small>}</strong></div>}
       </div>
       {request.itemId && <section className="drawer-section"><h3 className="detail-section-heading">Work</h3><WorkLine data={data} request={request} onOpenItem={onOpenItem} /></section>}
@@ -754,23 +763,25 @@ function RequestContext({ data, request }: { data: DashboardData; request: TechR
 
 /** A project manager sends a reviewed request to the tech lead. They can set how urgent it is, and leave a note for the tech lead. */
 function ForwardRequestForm({ data, request, mutate, busy, onClose }: { data: DashboardData; request: TechRequest; mutate: MutationFn; busy: boolean; onClose: () => void }) {
-  const requester = request.requesterName.split(' ')[0];
+  const forInput = requestPermissions(data, request).forInput;
+  const owner = data.productTechLead ?? 'the tech lead';
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const note = String(fields.get('note') ?? '').trim();
     const priority = String(fields.get('priority')) as TechRequest['priority'];
-    const ok = await mutate({ action: 'forwardTechRequest', id: request.id, ...(priority !== request.priority ? { priority } : {}), ...(note ? { note } : {}) }, `Forwarded to the tech lead. ${requester} sees the new step.`);
+    const ok = await mutate({ action: 'forwardTechRequest', id: request.id, forInput, ...(priority !== request.priority ? { priority } : {}), ...(note ? { note } : {}) }, 'Assigned to ' + owner + '.');
     if (ok) onClose();
   }
-  return <Modal title="Forward to the tech lead" subtitle={`${request.key} · “${request.title}” from ${request.requesterName}, ${findDepartment(data, request.departmentId)?.name ?? 'their team'}`} onClose={onClose}>
+  return <Modal title={"Assign to " + owner} subtitle={`${request.key} · “${request.title}” from ${request.requesterName}, ${findDepartment(data, request.departmentId)?.name ?? 'their team'}`} onClose={onClose}>
     <form onSubmit={submit} className="item-form">
       <FieldGroup className="modal-form-body">
         <RequestContext data={data} request={request} />
         <FormField>How urgent is it?<FormChoice name="priority" defaultValue={request.priority} options={PRIORITY_OPTIONS} /><span className="field-help">Tech uses this priority to schedule the work.</span></FormField>
-        <FormField>Note for the tech lead <span className="optional">optional</span><Textarea name="note" rows={3} maxLength={5000} placeholder="For example, what you agreed with the team, who to ask, or what matters most." /><span className="field-help">Only the tech team sees this note.</span></FormField>
+        {forInput ? <FormField>What do you need from Tech?<Textarea name="note" required minLength={3} maxLength={5000} rows={3} /><span className="field-help">This note stays internal. Tech can reply or send the ticket back. Required approvals still apply.</span></FormField> :
+        <FormField>Note for the tech lead <span className="optional">optional</span><Textarea name="note" rows={3} maxLength={5000} placeholder="For example, what you agreed with the team, who to ask, or what matters most." /><span className="field-help">Only the tech team sees this note.</span></FormField>}
       </FieldGroup>
-      <FormFooter busy={busy} onClose={onClose} label="Forward request" />
+      <FormFooter busy={busy} onClose={onClose} label={data.productTechLead ? 'Assign ticket' : 'Forward request'} />
     </form>
   </Modal>;
 }
@@ -863,7 +874,58 @@ type RequestFormProps = { data: DashboardData; editing?: TechRequest; staff?: bo
  * A requester raises a request, or changes it while a project manager has it. A project manager or the tech lead corrects it
  * (`staff`) until it is assigned. Only changed values are sent. Files chosen here upload once the request exists.
  */
-export function TechRequestForm({ data, editing, staff = false, mutate, onClose, busy, onFilesChanged, onOpenRaised }: RequestFormProps) {
+export function TechRequestForm(props: RequestFormProps) {
+  if (props.data.currentUser.role === 'project_manager' && !props.editing) return <ProductTicketForm {...props} />;
+  return <DepartmentTicketForm {...props} />;
+}
+
+function ProductTicketForm({ data, busy, mutate, onClose, onFilesChanged, onOpenRaised }: RequestFormProps) {
+  const [neededBy, setNeededBy] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const lead = data.productTechLead;
+  const tools = [...new Set(['General', ...(data.helpdeskProjects ?? []).map(p => p.name), ...(data.settings.helpdeskTools ?? []).map(t => t.name)])];
+  const links = data.techRequests.filter(r => r.intake?.queue === 'product' && OPEN_STAGES.includes(requestStage(data, r)) && r.status !== 'answered');
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!lead || busy || uploading) return;
+    const fields = new FormData(event.currentTarget);
+    const read = (name: string) => String(fields.get(name) ?? '').trim();
+    const id = crypto.randomUUID();
+    if (!await mutate({
+      action: 'raiseProductTicket', id, title: read('title'), task: read('task') as ProductTask, tool: read('tool'),
+      priority: read('priority') as TechRequest['priority'], neededBy: neededBy || null, description: read('description'),
+      linkedId: read('linkedId') || undefined,
+    }, 'Ticket assigned to ' + lead + '.')) return;
+    if (files.length) {
+      setUploading(true);
+      const count = await uploadFiles({ requestId: id }, files);
+      if (count < files.length) toast.error('Ticket sent. Add the missing attachments again under Files.');
+      onFilesChanged?.();
+    }
+    onClose();
+    onOpenRaised?.(id);
+  }
+  return <Modal title="Raise ticket to Tech" subtitle={lead ? 'Assigned directly to ' + lead + ' (Tech lead)' : 'The Tech lead is unavailable. Contact an admin.'} onClose={onClose}>
+    <form className="item-form" onSubmit={submit}>
+      <FieldGroup className="modal-form-body">
+        <FormField>Title<Input name="title" required maxLength={200} placeholder="Add a channel filter to the sales export" /></FormField>
+        <FieldGroup className="form-grid">
+          <FormField>Task type<FormSelect name="task" required defaultValue=""><option value="" disabled>Select type</option>{Object.entries(productTasks).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</FormSelect></FormField>
+          <FormField>Project or tool<Input name="tool" list="product-tools" required maxLength={120} placeholder="Tool name" /><datalist id="product-tools">{tools.map(name => <option key={name} value={name} />)}</datalist></FormField>
+          <FormField>Priority<FormSelect name="priority" required defaultValue=""><option value="" disabled>Select priority</option>{TICKET_PRIORITIES.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}</FormSelect></FormField>
+          <FormField>Wanted by (optional)<FormDate value={neededBy} min={today(data.settings.timezone)} onValueChange={setNeededBy} placeholder="No date" /></FormField>
+        </FieldGroup>
+        {links.length > 0 && <FormField>Linked ticket (optional)<FormSelect name="linkedId" defaultValue=""><option value="">None</option>{links.map(r => <option key={r.id} value={r.id}>{r.key} · {r.title}</option>)}</FormSelect></FormField>}
+        <FormField>What Tech should do<Textarea name="description" required minLength={10} maxLength={20000} rows={4} placeholder="Describe the work, expected result and any links to the plan." /></FormField>
+        {data.mode === 'live' && <FormField>Attachments (optional)<FilePicker files={files} onChange={setFiles} disabled={busy || uploading} /></FormField>}
+      </FieldGroup>
+      <FormFooter busy={busy || uploading} disabled={!lead} onClose={onClose} label={uploading ? 'Uploading files…' : 'Raise ticket'} />
+    </form>
+  </Modal>;
+}
+
+function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, busy, onFilesChanged, onOpenRaised }: RequestFormProps) {
   const teams = activeDepartments(data);
   // Someone from another team raises requests for their own team only. The tech side may move a request to the right team.
   const ownTeam = teams.find(t => t.id === data.currentUser.departmentId);

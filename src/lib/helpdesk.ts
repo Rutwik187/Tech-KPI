@@ -1,5 +1,22 @@
 import type { RequestCategory, Settings } from './types';
 
+export const productTasks = {
+  feature: 'Build a feature from a plan',
+  change: 'Change or enhancement',
+  problem: 'Fix a problem',
+  data: 'Data or report',
+  access: 'Access or account',
+  other: 'Other',
+} as const;
+export type ProductTask = keyof typeof productTasks;
+
+export function productIntake(task: ProductTask, linkedTicket?: string) {
+  return {
+    key: 'product_' + task, category: 'request', queue: 'product', active: true,
+    label: productTasks[task], help: '', fromProduct: true, linkedTicket,
+  } as const;
+}
+
 export const ticketCategories = {
   query: { label: 'Query', prompt: 'Ask a question', help: 'How a tool works, where to find something, or what a number means.' },
   request: { label: 'Request', prompt: 'Ask for something', help: 'A feature, tool, change, access, or report.' },

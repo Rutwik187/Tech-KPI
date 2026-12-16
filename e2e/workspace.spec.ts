@@ -1793,3 +1793,28 @@ test('a project manager writes a plan and sends it, and the team member confirms
   expect((await readDemoData(page)).members.find(m => m.id === 'demo-neha')?.emailNotifications).toBe(false);
   expect(pageErrors).toEqual([]);
 });
+
+test('Product manager raises a ticket directly to the Tech lead', async ({ page }) => {
+  await openDemo(page, 'requests');
+  const viewer = page.getByRole('combobox', { name: 'View the demo as' });
+  await chooseOption(page, viewer, 'Kavya Menon · Product manager');
+  await page.getByRole('button', { name: 'Raise ticket to Tech' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Siddharth Rao (Tech lead)');
+  const title = 'Add the sales channel filter';
+  await dialog.locator('[name="title"]').fill(title);
+  await chooseOption(page, dialog.getByRole('combobox', { name: /Task type/ }), 'Change or enhancement');
+  await dialog.locator('[name="tool"]').fill('Commerce');
+  await chooseOption(page, dialog.getByRole('combobox', { name: /Priority/ }), 'P2 · High');
+  await dialog.locator('[name="description"]').fill('Filter by channel before exporting a report.');
+  await dialog.getByRole('button', { name: 'Raise ticket', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: title })).toBeVisible();
+  await expect(dialog).toContainText('Siddharth Rao');
+  await expect(dialog.getByText('Assign to a developer')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('radio', { name: /^With Tech/ }).click();
+  await expect(page.getByRole('button', { name: title })).toBeVisible();
+  await chooseOption(page, viewer, 'Siddharth Rao · Tech lead');
+  await page.getByRole('radio', { name: /^From Product/ }).click();
+  await expect(page.getByText(title, { exact: true })).toBeVisible();
+});

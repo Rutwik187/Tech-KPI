@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
-import { ArrowDownToLine, ArrowRight, Bell, Briefcase, Bug, Building2, CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, ClipboardCheck, Coffee, Contact, Eye, FolderKanban, FolderPlus, History, Inbox, LayoutDashboard, ListTodo, Plus, RotateCcw, Search, Settings2, UserPlus, Users, UsersRound } from 'lucide-react';
+import { ArrowDownToLine, ArrowRight, Bell, Briefcase, Bug, CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, ClipboardCheck, Coffee, Contact, Eye, FolderKanban, FolderPlus, History, Inbox, LayoutDashboard, ListTodo, Plus, RotateCcw, Search, Settings2, UserPlus, Users, UsersRound } from 'lucide-react';
 import type { DashboardData, Project, TechRequest, WorkItem } from '@/lib/types';
 import { can, isOrgAdmin, leadsWork } from '@/lib/permissions';
 import { calculateTeamKpi, getWeekStart, shiftDate } from '@/lib/kpi';
@@ -73,7 +73,7 @@ function headings(page: string, data: DashboardData, brief: string): { title: st
       : { title: page === 'requests' ? 'My tickets' : greeting(data.currentUser.name, new Date(), data.settings.timezone), description: intro };
   }
   if (data.currentUser.role === 'project_manager') {
-    const intro = 'Answer queries and review new features, tools, and changes before handing them to Tech.';
+    const intro = 'Review requests, answer queries and assign tickets directly to the Tech lead.';
     return page === 'account' ? { title: 'My account', description: 'Your profile and sign-in.' }
       : { title: page === 'requests' ? 'Product queue' : greeting(data.currentUser.name, new Date(), data.settings.timezone), description: intro };
   }
@@ -269,19 +269,19 @@ export function Workspace({ initialData, children }: { initialData: DashboardDat
         event.preventDefault();
         const search = document.querySelector<HTMLInputElement>('[data-page-search]');
         if (search) search.focus(); else setPaletteOpen(true);
-      } else if (event.key.toLowerCase() === 'c' && !blocked && !isManager) {
+      } else if (event.key.toLowerCase() === 'c' && !blocked) {
         event.preventDefault();
-        if (isRequester) raiseRequest(); else addItem('task');
+        if (requestsOnly) raiseRequest(); else addItem('task');
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [addItem, raiseRequest, blocked, isRequester, isManager, requestsOnly]);
+  }, [addItem, raiseRequest, blocked, requestsOnly]);
 
   // A developer's new work starts as a request that the tech lead approves.
   const newTicket = <Button onClick={() => addItem('task')} aria-keyshortcuts="C"><Plus data-icon="inline-start" size={17} />{isAdmin ? 'New ticket' : 'Request ticket'}</Button>;
-  const newRequest = <Button onClick={raiseRequest} aria-keyshortcuts="C"><Plus data-icon="inline-start" size={17} />Raise a ticket</Button>;
-  const actions: Record<string, ReactNode> = isRequester ? { dashboard: newRequest, requests: newRequest } : isManager ? {} : {
+  const newRequest = <Button onClick={raiseRequest} aria-keyshortcuts="C"><Plus data-icon="inline-start" size={17} /> {isManager ? 'Raise ticket to Tech' : 'Raise a ticket'}</Button>;
+  const actions: Record<string, ReactNode> = requestsOnly ? { dashboard: newRequest, requests: newRequest } : {
     dashboard: <>{!isAdmin && <Button variant="outline" onClick={() => setModal({ type: 'leave' })}><CalendarPlus data-icon="inline-start" />Request leave</Button>}{isAdmin && <Button variant="outline" onClick={exportScores}><ArrowDownToLine data-icon="inline-start" size={16} />Export report</Button>}{newTicket}</>,
     tickets: newTicket,
     leave: <Button onClick={() => setModal({ type: 'leave' })}><CalendarPlus data-icon="inline-start" />{isAdmin ? 'Add leave' : 'Request leave'}</Button>,

@@ -137,7 +137,16 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
       break;
     }
     case "request.forwarded": {
-      letters.push({ to: request.intake ? await person(tx, request.queueOwnerId) : await techLeads(tx), mail: compose({ subject: `${tag} Forwarded to you: ${request.title}`, heading: "A request is ready to assign",
+      if (request.intake?.forInput || request.intake?.fromProduct) {
+        letters.push({ to: await person(tx, request.queueOwnerId), mail: compose({
+          subject: tag + " From Product: " + request.title,
+          heading: request.intake.forInput ? "Product needs your input" : "Product assigned you a ticket",
+          intro: actor.name + " sent you this ticket.", facts, quote: event.note || request.description,
+          button: { label: "Open ticket", ...link },
+        }) });
+        break;
+      }
+      letters.push({ to: request.queueOwnerId ? await person(tx, request.queueOwnerId) : await techLeads(tx), mail: compose({ subject: `${tag} Forwarded to you: ${request.title}`, heading: "A request is ready to assign",
         intro: `${actor.name} reviewed this request from ${team} and forwarded it to you. Assign it to a developer, or decline it with a reason.`,
         facts: [...facts, ["Urgency", request.priority]], quote: event.note || request.description, quoteLabel: event.note ? `Note from ${first(actor.name)}` : "Details", button: { label: "Assign the request", ...link } }) });
       letters.push({ to: await requester(), mail: compose({ subject: `${tag} Your request is with the tech lead`, heading: "Your request moved forward",

@@ -141,12 +141,17 @@ export const actionSchema = z.discriminatedUnion("action", [
   // Another team asks for tech work. Only requesters raise, change, and withdraw these.
   // The page may choose the new request's id, so it can attach files to it right after.
   // A request always goes to the requester's own team. Older pages still send the team, and it must be theirs.
+  z.object({
+    action: z.literal("raiseProductTicket"), id: uuid, title: shortText, description: techRequestFields.description,
+    task: z.enum(["feature", "change", "problem", "data", "access", "other"]), tool: z.string().trim().min(1).max(120),
+    priority, neededBy: date.nullable(), linkedId: uuid.optional(),
+  }).strict(),
   z.object({ action: z.literal("createTechRequest"), id: uuid.optional(), ...techRequestFields, category: requestCategory.optional(), subtype: subtype.optional(), toolId: uuid.optional(), projectId: uuid.optional(), answers: ticketAnswers.optional(), departmentId: uuid.optional() }).strict(),
   z.object({ action: z.literal("updateTechRequest"), id: uuid, patch: z.object(techRequestFields).partial().strict(), answers: ticketAnswers.optional() }).strict(),
   z.object({ action: z.literal("withdrawTechRequest"), id: uuid }).strict(),
   // A project manager or the tech lead corrects a request before it is assigned, forwards it, or returns it.
   z.object({ action: z.literal("editTechRequest"), id: uuid, patch: z.object(techRequestFields).partial().strict(), answers: ticketAnswers.optional() }).strict(),
-  z.object({ action: z.literal("forwardTechRequest"), id: uuid, priority: priority.optional(), note: z.string().trim().max(5000).optional() }).strict(),
+  z.object({ action: z.literal("forwardTechRequest"), id: uuid, forInput: z.boolean().optional(), priority: priority.optional(), note: z.string().trim().max(5000).optional() }).strict(),
   z.object({ action: z.literal("approveProductRequest"), id: uuid, note: reason.min(3), costApproved: z.boolean().optional(), smallChange: z.boolean().optional(), priority: priority.optional() }).strict(),
   z.object({ action: z.literal("decideDepartmentApproval"), id: uuid, approved: z.boolean(), reason: reason.optional() }).strict(),
   z.object({ action: z.literal("answerQuery"), id: uuid, body: commentBody }).strict(),

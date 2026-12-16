@@ -289,3 +289,41 @@ describe('requests from other teams', () => {
   });
 });
 
+
+describe('Product tickets for the Tech lead', () => {
+  it('restricts direct creation to Product and keeps the ticket visible to both queues', () => {
+    const data = demo();
+    const manager = data.members.find(m => m.role === 'project_manager')!;
+    const lead = data.members.find(m => m.role === 'tech_lead')!;
+    const send = { action: 'raiseProductTicket', id: crypto.randomUUID(), task: 'feature', tool: 'Shopify', ...ask } as const;
+    for (const actor of data.members.filter(m => m.role !== 'project_manager')) {
+      expect(() => mutateDemo(data, send, actor)).toThrow('Only a Product manager');
+    }
+    const next = mutateDemo(data, send, manager);
+    const ticket = next.techRequests[0];
+    expect(ticket).toMatchObject({ requesterId: manager.id, queueOwnerId: lead.id, status: 'forwarded', itemId: null });
+    expect(requestPermissions(viewAs(next, manager.id), ticket).assign).toBe(false);
+    expect(requestPermissions(viewAs(next, lead.id), ticket).assign).toBe(true);
+    expect(viewAs(next, manager.id).techRequests[0].id).toBe(ticket.id);
+    expect(viewAs(next, 'demo-priya').techRequests.some(r => r.id === ticket.id)).toBe(false);
+    const returned = mutateDemo(next, { action: 'returnTechRequest', id: ticket.id, reason: 'Please add the plan.' }, lead);
+    expect(requestPermissions(viewAs(returned, manager.id), returned.techRequests[0]).forward).toBe(true);
+  });
+
+  it('keeps review notes private and preserves approval requirements when requesting input', () => {
+    let data = demo();
+    const manager = data.members.find(m => m.role === 'project_manager')!;
+    const lead = data.members.find(m => m.role === 'tech_lead')!;
+    const requester = data.members.find(m => m.id === 'demo-priya')!;
+    const ticket = data.techRequests[0];
+    Object.assign(ticket, { requesterId: requester.id, status: 'new', itemId: null, work: null, queueOwnerId: manager.id,
+      productApprovedAt: null, intake: { queue: 'product', key: 'r_feature', category: 'request', label: 'New feature' } });
+    const send = { action: 'forwardTechRequest', id: ticket.id, forInput: true } as const;
+    expect(() => mutateDemo(data, send, manager)).toThrow('reason');
+    data = mutateDemo(data, { ...send, note: 'Private feasibility check' }, manager);
+    expect(requestPermissions(viewAs(data, lead.id), data.techRequests[0])).toMatchObject({ assign: false, sendBack: true });
+    expect(JSON.stringify(viewAs(data, requester.id))).not.toContain('Private feasibility check');
+    data = mutateDemo(data, { action: 'returnTechRequest', id: ticket.id, reason: 'Feasible' }, lead);
+    expect(requestPermissions(viewAs(data, manager.id), data.techRequests[0])).toMatchObject({ approve: true, forward: false });
+  });
+});
