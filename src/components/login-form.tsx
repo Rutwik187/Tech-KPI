@@ -2,12 +2,31 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, Check, CircleAlert, LoaderCircle, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Check, CircleAlert, LoaderCircle, ShieldCheck, Ticket, ArrowUpRight } from 'lucide-react';
 import { authClient } from '@/lib/auth-client';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+
+function RequestLines() {
+  return (
+    <svg className="login-lines" viewBox="0 0 800 660" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="thread" x1="0" y1="1" x2="1" y2="0">
+          <stop stopColor="#5e9aff" />
+          <stop offset=".45" stopColor="#526dff" />
+          <stop offset=".8" stopColor="#8fbaff" />
+          <stop offset="1" stopColor="#4a66fd" stopOpacity=".05" />
+        </linearGradient>
+      </defs>
+      <g fill="none" stroke="url(#thread)" strokeWidth="1">
+        {Array.from({ length: 64 }, (_, i) => (
+          <path key={i} d={`M-30 ${280+i*7} C240 ${200+i*12} 440 ${950-i*10} 840 ${-60+i*8}`} />
+        ))}
+      </g>
+    </svg>
+  );
+}
 
 function MicrosoftMark() {
   return (
@@ -30,7 +49,7 @@ export function LoginForm({ configured, oauthError }: { configured: boolean; oau
     try {
       const result = await authClient.signIn.social({ provider: 'microsoft', callbackURL: '/dashboard', errorCallbackURL: '/login' });
       if (result.error) {
-        setError('Microsoft sign-in could not start. Please try again or contact your tech lead.');
+        setError('Microsoft sign-in could not start. Please try again or contact your admin.');
         setBusy(false);
       }
     } catch {
@@ -41,39 +60,47 @@ export function LoginForm({ configured, oauthError }: { configured: boolean; oau
 
   return (
     <main className="login-page">
-      <header className="login-header">
-        <Link href="/login" className="login-brand" aria-label="UG Helpdesk">
-          <span>urban<span className="login-brand-light">gabru</span><small>UG HELPDESK</small></span>
-        </Link>
-        <ThemeToggle />
-      </header>
       <div className="login-grid">
         <section className="login-story" aria-labelledby="login-story-title">
-          <div className="login-story-content">
-            <p className="login-eyebrow">GOOD WORK STARTS WITH CLARITY</p>
-            <h1 id="login-story-title">Less chasing.<br /><span>More shipping.</span></h1>
-            <p className="login-story-description">Every team asks for tools and changes in one place.<br />The tech team plans, assigns, and ships them here.</p>
-            <div className="login-benefits">
-              {['Ask for a new tool, a change, or a fix, with files', 'Follow each request from review to done', 'Plan, assign, and deliver the work as a team'].map(text => (
-                <div key={text}><span><Check aria-hidden="true" /></span>{text}</div>
-              ))}
-            </div>
+          <RequestLines />
+          <Link href="/login" className="login-brand" aria-label="UG Helpdesk">
+            <span>urban<span className="login-brand-light">gabru</span></span>
+            <span className="login-brand-product">Helpdesk</span>
+          </Link>
+          <div className="login-intro">
+            <h1 id="login-story-title">Tech support<br />for every team.</h1>
+            <p>Request a fix, a change or a new tool. Follow your department’s requests from the first message to the final update.</p>
           </div>
-          <p className="login-bottom">Built for everyone at Urban Gabru.</p>
+          <figure className="login-example">
+            <figcaption>
+              <Ticket className="size-4" aria-hidden="true" />
+              Sales <ArrowRight className="size-3.5" aria-label="to" /> Tech
+              <span>Example request</span>
+            </figcaption>
+            <p>Add a region filter to the sales report</p>
+            <ol className="login-stages">
+              {['Raised', 'Assigned', 'In progress', 'Done'].map((stage, index) => (
+                <li key={stage} aria-current={stage === 'In progress' ? 'step' : undefined}>
+                  <span aria-hidden="true">{index < 2 && <Check className="size-3" />}</span>
+                  {stage}
+                </li>
+              ))}
+            </ol>
+          </figure>
+          <p className="login-tech">Tech assigns tickets, manages projects and tracks KPIs.</p>
         </section>
         <section className="login-panel" aria-labelledby="login-title">
-          <Card className="login-card">
-            <CardHeader className="gap-3">
-              <span className="login-account-mark"><ShieldCheck aria-hidden="true" /></span>
-              <p className="login-eyebrow">YOUR TEAM. YOUR WORKSPACE.</p>
-              <CardTitle><h2 id="login-title">Welcome back.</h2></CardTitle>
-              <CardDescription>Use your company Microsoft account to open your workspace, or to raise a request for the tech team.</CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-5">
-              <Button size="lg" className="w-full" onClick={signIn} disabled={busy || !configured} aria-busy={busy}>
+          <ThemeToggle className="login-theme" />
+          <div className="login-form">
+            <div className="login-symbol" aria-hidden="true">
+              <Ticket className="size-8" strokeWidth={1.65} />
+            </div>
+            <h2 id="login-title">Sign in to UG Helpdesk</h2>
+            <p>Use your Urban Gabru Microsoft account.</p>
+            <div className="login-actions">
+              <Button size="lg" className="login-microsoft" onClick={signIn} disabled={busy || !configured} aria-busy={busy}>
                 {busy ? <LoaderCircle data-icon="inline-start" className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <MicrosoftMark />}
                 {busy ? 'Connecting to Microsoft…' : 'Continue with Microsoft'}
-                {!busy && <ArrowRight data-icon="inline-end" aria-hidden="true" />}
               </Button>
               {error && (
                 <Alert variant="destructive">
@@ -85,19 +112,15 @@ export function LoginForm({ configured, oauthError }: { configured: boolean; oau
               {!configured && (
                 <Alert>
                   <ShieldCheck aria-hidden="true" />
-                  <AlertDescription>Microsoft sign-in is being connected. Please contact your tech lead.</AlertDescription>
+                  <AlertDescription>Microsoft sign-in is being connected. Please contact your admin.</AlertDescription>
                 </Alert>
               )}
-              <p className="login-help">Your tech lead manages access. Microsoft handles your sign-in.</p>
-            </CardContent>
-            <CardFooter className="flex-col items-stretch gap-3">
-              <p className="login-demo-copy">Take a look around first.</p>
               <Button variant="outline" size="lg" asChild>
-                <Link href="/demo/dashboard">Explore demo<ArrowRight data-icon="inline-end" aria-hidden="true" /></Link>
+                <Link href="/demo/dashboard">Explore demo<ArrowUpRight aria-hidden="true" /></Link>
               </Button>
-            </CardFooter>
-          </Card>
-          <p className="login-footnote">A little structure. A lot more progress.</p>
+            </div>
+            <p className="login-help">Need access? Ask your admin to add your work email.</p>
+          </div>
         </section>
       </div>
     </main>

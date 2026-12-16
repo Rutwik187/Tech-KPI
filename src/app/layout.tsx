@@ -14,7 +14,7 @@ const geist = localFont({
 
 export const metadata: Metadata = {
   title: 'UG Helpdesk · Urban Gabru',
-  description: 'One place for the whole company to ask the tech team for new tools, changes, and fixes, and follow each request. The tech team plans, assigns, and delivers the work here.',
+  description: 'Every Urban Gabru department can send requests to Tech and track progress. The Tech team manages tickets, projects and KPIs in the same workspace.',
 };
 export default function RootLayout({ children }: Readonly<{children: React.ReactNode}>) {
   return (

@@ -136,7 +136,8 @@ async function authenticateWithFixture(page: Page): Promise<OfflineFixture> {
 test('signed-out visitors are sent to the login page for protected workspaces', async ({ page }) => {
   await page.goto('/dashboard');
   await expect(page).toHaveURL(/\/login$/);
-  await expect(page.getByRole('heading', { name: 'Welcome back.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Tech support for every team.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in to UG Helpdesk' })).toBeVisible();
   await expect(page.getByRole('button', { name: /Microsoft/i })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await expect(page.getByLabel('Work email')).toHaveCount(0);
