@@ -14,11 +14,13 @@ describe('roles', () => {
     expect(pages('project_manager')).toEqual<Section[]>(['dashboard', 'requests', 'account']);
     expect(pages('developer')).toEqual<Section[]>(['dashboard', 'tickets', 'bugs', 'approvals', 'leave', 'projects', 'account']);
     expect(pages('requester')).toEqual<Section[]>(['dashboard', 'requests', 'account']);
+    const lead = demo().members.find(member => member.id === 'demo-rahul')!;
+    expect(SECTIONS.filter(section => canOpen(section, lead))).toEqual<Section[]>(['dashboard', 'requests', 'approvals', 'team', 'account']);
   });
 
   it('lets an admin make every change, and nobody else make organisation changes', () => {
     for (const action of Object.keys(ACTION_CAPABILITY) as ActionName[]) {
-      const ownOnly = ['raiseProductTicket', 'requestTicket', 'withdrawTicketRequest', 'withdrawDueDateRequest', 'requestLeave', 'withdrawLeaveRequest', 'createTechRequest', 'updateTechRequest', 'withdrawTechRequest', 'confirmPlan', 'respondToAnswer'];
+      const ownOnly = ['raiseProductTicket', 'requestTicket', 'withdrawTicketRequest', 'withdrawDueDateRequest', 'requestLeave', 'withdrawLeaveRequest', 'createTechRequest', 'updateTechRequest', 'withdrawTechRequest', 'confirmPlan', 'respondToAnswer', 'addDepartmentMember'];
       expect(mayDo('admin', action), action).toBe(!ownOnly.includes(action));
     }
     for (const role of ['tech_lead', 'project_manager', 'developer', 'requester'] as const) {

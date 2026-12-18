@@ -1,4 +1,4 @@
-import type { RequestCategory, Settings } from './types';
+import type { RequestCategory, Settings, TechRequest } from './types';
 
 export const productTasks = {
   feature: 'Build a feature from a plan',
@@ -36,6 +36,22 @@ export function catalogueToolForProject(tools: HelpdeskTool[], projectName: stri
 
 export function needsDepartmentReview(type: TicketType) {
   return type.queue === 'tech' && type.category === 'request' && ['r_access_tool', 'r_access_planner', 'r_data'].includes(type.key);
+}
+
+type ApprovalState = Pick<TechRequest, 'status' | 'departmentId' | 'teamApprovalStatus' | 'intake' | 'approvalDepartmentId'> & {
+  departmentApprovedAt?: string | Date | null;
+};
+
+/** A member's own team reviews first. The tool owner reviews when the ticket reaches Tech. */
+export function pendingApprovalDepartment(request: ApprovalState): string | null {
+  if (request.status === 'new' && request.teamApprovalStatus === 'pending') return request.departmentId;
+  if (request.status !== 'new' && request.status !== 'forwarded') return null;
+  if (request.status === 'new' && request.teamApprovalStatus === 'approved' && request.intake?.queue === 'product') return null;
+  return request.departmentApprovedAt ? null : request.approvalDepartmentId ?? null;
+}
+
+export function heldByRequesterTeam(request: Pick<TechRequest, 'teamApprovalStatus'>) {
+  return request.teamApprovalStatus === 'pending' || request.teamApprovalStatus === 'declined';
 }
 
 export interface TicketType {

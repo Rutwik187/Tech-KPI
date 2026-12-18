@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { departments, memberProfiles, notifications, requestComments, techRequests, user, workItems } from "@/db/schema";
 import type { Member, Role } from "@/lib/types";
+import { pendingApprovalDepartment } from "@/lib/helpdesk";
 import { memberRole } from "./authz";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -12,7 +13,7 @@ type Person = { id: string; name: string; email: string };
  * and never sent for a change that did not happen.
  */
 export type NotifyEvent =
-  | { kind: "request.created" | "request.department_approved"; requestId: string }
+  | { kind: "request.created" | "request.team_approved" | "request.department_approved"; requestId: string }
   | { kind: "request.forwarded"; requestId: string; note?: string }
   | { kind: "request.returned"; requestId: string; reason: string }
   | { kind: "request.assigned"; requestId: string; note?: string }
@@ -33,6 +34,12 @@ async function person(tx: Tx, id: string | null | undefined): Promise<Person[]> 
   return tx.select({ id: user.id, name: user.name, email: user.email }).from(user)
     .leftJoin(memberProfiles, eq(memberProfiles.userId, user.id))
     .where(and(eq(user.id, id), sql`${user.banned} IS NOT TRUE`, sql`${memberProfiles.isActive} IS NOT FALSE`, sql`${memberProfiles.emailNotifications} IS NOT FALSE`));
+}
+async function departmentLeads(tx: Tx, departmentId: string): Promise<Person[]> {
+  return tx.select({ id: user.id, name: user.name, email: user.email }).from(user)
+    .innerJoin(memberProfiles, eq(user.id, memberProfiles.userId))
+    .where(and(eq(memberProfiles.departmentId, departmentId), eq(memberProfiles.isTeamLead, true),
+      eq(memberProfiles.isActive, true), eq(user.role, "requester"), sql`${user.banned} IS NOT TRUE`, sql`${memberProfiles.emailNotifications} IS NOT FALSE`));
 }
 /** Whether anyone active has the project manager role, even if they turned emails off. Without one, the tech lead reviews new requests. */
 async function anyProjectManager(tx: Tx) {
@@ -92,6 +99,8 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
   const key = `REQ-${String(request.sequence).padStart(3, "0")}`;
   const team = row.team ?? "their team";
   const link = { path: `/requests?request=${key}` };
+  const approvalLink = { path: `/approvals?request=${key}` };
+  const approvalDepartment = pendingApprovalDepartment(request);
   const tag = `[UG Helpdesk] ${key}`;
   const facts: [string, string][] = [["Request", `${key} · ${request.title}`], ["Team", team], ["Asked by", row.requesterName]];
   const requester = () => person(tx, request.requesterId);
@@ -99,6 +108,12 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
   const letters: { to: Person[]; mail: ReturnType<typeof compose>; receipt?: boolean }[] = [];
 
   switch (event.kind) {
+    case "request.team_approved": {
+      const mail = compose({ subject: `${tag} Team approval recorded`, heading: "The team lead approved this ticket",
+        intro: "The ticket is ready for Product review.", facts, button: { label: "Open ticket", ...link } });
+      letters.push({ to: [...await requester(), ...await person(tx, request.queueOwnerId)], mail });
+      break;
+    }
     case "request.department_approved": {
       const mail = compose({ subject: `${tag} Department approval recorded`, heading: "The department approved this ticket",
         intro: "Tech can now review this ticket.", facts, button: { label: "Open ticket", ...link } });
@@ -108,20 +123,16 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
     case "request.created": {
       if (request.intake) {
         const destination = request.intake.queue === "product" ? "Product" : "Tech";
-        const pending = request.approvalDepartmentId && !request.departmentApprovedAt;
-        const owners = pending ? await tx.select({ id: user.id, name: user.name, email: user.email }).from(user)
-          .innerJoin(memberProfiles, eq(user.id, memberProfiles.userId))
-          .where(and(eq(memberProfiles.departmentId, request.approvalDepartmentId!), eq(memberProfiles.isTeamLead, true),
-            eq(memberProfiles.isActive, true), eq(user.role, "requester"), sql`${user.banned} IS NOT TRUE`, sql`${memberProfiles.emailNotifications} IS NOT FALSE`))
-          : await person(tx, request.queueOwnerId);
+        const owners = approvalDepartment ? await departmentLeads(tx, approvalDepartment) : await person(tx, request.queueOwnerId);
         letters.push({ to: owners, mail: compose({
-          subject: `${tag} New ${request.intake.category}: ${request.title}`, heading: pending ? "Ticket needs your department’s approval" : `New ticket for ${destination}`,
-          intro: `${row.requesterName} from ${team} sent this ticket to ${destination}.`, facts, quote: request.description,
-          button: { label: "Open ticket", ...link },
+          subject: `${tag} New ${request.intake.category}: ${request.title}`, heading: approvalDepartment ? "Ticket needs your team’s approval" : `New ticket for ${destination}`,
+          intro: approvalDepartment ? `${row.requesterName} from ${team} sent this ticket for your review.` : `${row.requesterName} from ${team} sent this ticket to ${destination}.`,
+          facts, quote: request.description, button: { label: "Open ticket", ...(approvalDepartment ? approvalLink : link) },
         }) });
         letters.push({ to: await requester(), mail: compose({
           subject: `${tag} Ticket received`, heading: "Ticket received",
-          intro: pending ? "The department that owns the tool or data will review this ticket first." : `You can follow this ticket while ${destination} reviews it.`, facts, button: { label: "Follow ticket", ...link },
+          intro: request.teamApprovalStatus === "pending" ? "Your team lead will review this ticket before it goes to Product."
+            : approvalDepartment ? "The team that owns the tool or data will review this ticket first." : `You can follow this ticket while ${destination} reviews it.`, facts, button: { label: "Follow ticket", ...link },
         }), receipt: true });
         break;
       }
@@ -137,6 +148,14 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
       break;
     }
     case "request.forwarded": {
+      if (approvalDepartment) {
+        letters.push({ to: await departmentLeads(tx, approvalDepartment), mail: compose({
+          subject: `${tag} Tool approval needed: ${request.title}`, heading: "Ticket needs your team’s approval",
+          intro: `Product reviewed this ticket from ${team}. Please review it before Tech assigns the work.`,
+          facts, button: { label: "Review ticket", ...approvalLink },
+        }) });
+        break;
+      }
       if (request.intake?.forInput || request.intake?.fromProduct) {
         letters.push({ to: await person(tx, request.queueOwnerId), mail: compose({
           subject: tag + " From Product: " + request.title,
@@ -178,13 +197,15 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
       const fromRequester = actor.id === request.requesterId || memberRole(actor.role) === "requester";
       // A requester's comment goes to whoever has the request now. The tech side's public comment goes to the requester.
       // A note only the tech team sees goes to whoever has the request on the tech side.
-      const holders = request.intake && !request.itemId ? await person(tx, request.queueOwnerId)
+      const holders = approvalDepartment && !comment.internal ? await departmentLeads(tx, approvalDepartment)
+        : request.intake && !request.itemId ? await person(tx, request.queueOwnerId)
         : request.status === "new" ? await projectManagers(tx) : request.status === "forwarded" ? await techLeads(tx)
         : request.itemId ? await person(tx, (await tx.select({ id: workItems.assigneeId }).from(workItems).where(eq(workItems.id, request.itemId)))[0]?.id) : [];
-      const to = comment.internal || fromRequester ? holders : await requester();
+      const reviewer = approvalDepartment && actor.id !== request.requesterId && (actor.role === "admin" || (actor.isTeamLead && actor.departmentId === approvalDepartment));
+      const to = comment.internal || (fromRequester && !reviewer) ? holders : await requester();
       letters.push({ to, mail: compose({ subject: `${tag} ${actor.name} commented: ${request.title}`, heading: `${actor.name} wrote on ${key}`,
-        intro: comment.internal ? "A note only the tech team sees." : fromRequester ? `${first(actor.name)} from ${team} added to their request.` : "The tech team replied on your request. You can answer in the conversation.",
-        facts, quote: comment.body, button: { label: "Reply in the conversation", ...link } }) });
+        intro: comment.internal ? "A note only the tech team sees." : "You can reply in the ticket conversation.",
+        facts, quote: comment.body, button: { label: "Reply in the conversation", ...(approvalDepartment && fromRequester && !reviewer ? approvalLink : link) } }) });
       break;
     }
     case "plan.shared":

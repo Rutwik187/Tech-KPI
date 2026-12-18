@@ -1,4 +1,4 @@
-import type { Role } from './types';
+import type { Member, Role } from './types';
 
 /**
  * What each role may do. The server checks every change against this list, and the pages use it to show only what a
@@ -15,6 +15,7 @@ export type Capability =
   | 'org.manage'        // Teams outside tech, who can sign in, admin and tech lead accounts.
   | 'activity.view'     // The organisation's activity log.
   | 'people.manage'     // Add and change people. Which roles depends on `manageableRoles`.
+  | 'department.lead'   // Add members and review requests for their own team.
   | 'work.manage'       // Every ticket, bug, project, approval, leave record, and score.
   | 'settings.manage'   // Working hours, score weights, bug targets, and holidays.
   | 'product.raise'     // Send Product tickets directly to the designated Tech lead.
@@ -43,10 +44,13 @@ export const ROLE_HELP: Record<Role, string> = {
   requester: 'People from other teams, such as Sales, raise requests for their team and follow them. They see their team’s requests, never tickets or scores.',
 };
 
-type WithRole = Role | { role: Role };
+type WithRole = Role | (Pick<Member, 'role'> & Partial<Pick<Member, 'departmentId' | 'isActive' | 'isTeamLead'>>);
 const roleOf = (who: WithRole): Role => typeof who === 'string' ? who : who.role;
 
 export function can(who: WithRole, capability: Capability): boolean {
+  if (capability === 'department.lead') {
+    return typeof who !== 'string' && who.role === 'requester' && who.isActive === true && who.isTeamLead === true && !!who.departmentId;
+  }
   return ROLE_CAPABILITIES[roleOf(who)].includes(capability);
 }
 /** The admin and the tech lead: the people who manage the tech team's work and see every ticket and score. */
@@ -82,13 +86,14 @@ export const ACTION_CAPABILITY = {
   updateItem: ['work.manage', 'work.own'], extendTicket: ['work.manage', 'work.own'],
   requestTicket: ['work.own'], withdrawTicketRequest: ['work.own'], withdrawDueDateRequest: ['work.own'], requestLeave: ['work.own'], withdrawLeaveRequest: ['work.own'],
   createMember: ['people.manage'], updateMember: ['people.manage'], removeMember: ['people.manage'],
+  addDepartmentMember: ['department.lead'],
   saveSettings: ['settings.manage'], addHoliday: ['settings.manage'], deleteHoliday: ['settings.manage'],
   createDepartment: ['org.manage'], updateDepartment: ['org.manage'],
   raiseProductTicket: ['product.raise'],
   createTechRequest: ['requests.raise'], updateTechRequest: ['requests.raise'], withdrawTechRequest: ['requests.raise'],
   editTechRequest: ['requests.review'], forwardTechRequest: ['requests.review'], declineTechRequest: ['requests.review'],
   approveProductRequest: ['requests.review'], answerQuery: ['requests.review'], respondToAnswer: ['requests.raise'], rerouteTicket: ['requests.review'],
-  decideDepartmentApproval: ['requests.raise', 'org.manage'],
+  decideDepartmentApproval: ['department.lead', 'org.manage'],
   assignTechRequest: ['requests.assign'], returnTechRequest: ['requests.assign'],
   addRequestComment: null, deleteRequestComment: null,
   savePlan: ['requests.review'], sharePlan: ['requests.review'], confirmPlan: ['requests.raise'],
@@ -106,6 +111,7 @@ export const DENIED: Record<Capability, string> = {
   'org.manage': 'Only an admin can make this change.',
   'activity.view': 'Only an admin can see the activity log.',
   'people.manage': 'Only an admin or the tech lead can change people.',
+  'department.lead': 'Only a team lead can do this for their team.',
   'work.manage': 'Only the tech lead or an admin can make this change.',
   'settings.manage': 'Only the tech lead or an admin can change settings.',
   'product.raise': 'Only a Product manager can raise a Product ticket.',

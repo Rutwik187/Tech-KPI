@@ -1,5 +1,4 @@
 import { can, type Capability } from './permissions';
-import type { Role } from './types';
 
 /** Every page in the workspace. The demo uses the same list under /demo. */
 export const SECTIONS = ['dashboard', 'requests', 'tickets', 'bugs', 'approvals', 'leave', 'standup', 'team', 'projects', 'people', 'other-teams', 'activity', 'settings', 'account'] as const;
@@ -14,13 +13,13 @@ export function isSection(value: string): value is Section { return (SECTIONS as
 const ACCESS: Record<Section, readonly Capability[] | 'everyone'> = {
   dashboard: 'everyone', account: 'everyone',
   requests: ['requests.raise', 'requests.review'],
-  tickets: ['work.manage', 'work.own'], bugs: ['work.manage', 'work.own'], approvals: ['work.manage', 'work.own'],
+  tickets: ['work.manage', 'work.own'], bugs: ['work.manage', 'work.own'], approvals: ['work.manage', 'work.own', 'department.lead'],
   leave: ['work.manage', 'work.own'], projects: ['work.manage', 'work.own'],
-  standup: ['work.manage'], team: ['work.manage'],
+  standup: ['work.manage'], team: ['work.manage', 'department.lead'],
   people: ['org.manage'], 'other-teams': ['org.manage'], activity: ['activity.view'],
   settings: ['settings.manage'],
 };
-export function canOpen(section: Section, role: Role): boolean {
+export function canOpen(section: Section, viewer: Parameters<typeof can>[0]): boolean {
   const needed = ACCESS[section];
-  return needed === 'everyone' || needed.some((capability) => can(role, capability));
+  return needed === 'everyone' || needed.some((capability) => can(viewer, capability));
 }

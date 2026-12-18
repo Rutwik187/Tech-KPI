@@ -20,10 +20,10 @@ The workspace serves the whole organisation. Each person sees only the pages and
 | Role | Sees | Can do |
 | --- | --- | --- |
 | **Admin** | Everything: every request, ticket, bug, project, score, person, team outside tech, and the activity log | Everything a tech lead can, plus: give any role, manage teams outside tech and their people, choose who can sign in, and read the **Activity** log |
-| **Tech lead** | Every request, ticket, bug, project, and score, and the people on the tech side. Not the people in teams outside tech | Assign, decline, and send back requests. Create and approve tickets and bugs. Run projects, standup, approvals, and leave. Change KPI settings and holidays. Add and change developers and project managers |
+| **Tech lead** | Requests that have passed team review or have no team approval step, all tech work and scores, and the people on the tech side | Assign, decline, and send back requests. Create and approve tickets and bugs. Run projects, standup, approvals, and leave. Change KPI settings and holidays. Add and change developers and project managers |
 | **Product manager** | Product queue, comments, files and ticket progress | Raise tickets directly to the Tech lead, request input, answer queries and review requests |
 | **Developer** | Their own tickets, bugs, leave, and projects, and the requests behind their own work | Work on their tickets and bugs, request tickets, hours, and leave, and comment on their requests |
-| **Other team** | Their own requests and their team's | Raise, change, and withdraw requests while a project manager has them, comment, and add files |
+| **Other team** | Their own requests and their team’s. Team leads also see their roster and approval queue | Raise requests, comment and add files. Team leads can add members and decide team approvals |
 
 Safeguards:
 
@@ -76,7 +76,7 @@ Status icons have one shape per state: a dashed circle for To do, a half circle 
 7. The tech lead can also record **leave** on the Team page: a full day, a half day, or a range of days. Leave appears per person, on their member panel, and in one list. Weekends and holidays inside a range are skipped.
 7. Use the overview and the bell menu to find reviews, blocked tickets, late work, and late bugs. Use Daily standup to go through each person and add tickets as you talk.
 
-There are five roles: **Admin**, **Tech lead**, **Project manager**, **Developer**, and **Other team** (see [Roles and access](#roles-and-access)). The tech lead manages projects, phases, the tech team, leave, and all work, and assigns requests from other teams. An admin can do all of that and also manages the organisation. Product managers review requests and can send tickets directly to the Tech lead. They cannot assign work to developers or view their scores. Developers see their assigned projects and their own tickets and bugs, add tickets for themselves, and edit the title, details, priority, and due date of their own tickets. Tickets have **To do**, **In progress**, **Blocked**, **In review**, and **Done** states. Bugs have **Open**, **In progress**, **Fixed**, and **Verified** states. People from other teams, such as Sales, raise requests for their team and follow them, and see nothing else. The tech lead can mark any of them as their team's **team lead**. The server checks sessions, roles, project membership, and record ownership on every request.
+There are five roles: **Admin**, **Tech lead**, **Project manager**, **Developer**, and **Other team** (see [Roles and access](#roles-and-access)). The tech lead manages projects, phases, the tech team, leave, and all work, and assigns requests from other teams. An admin can do all of that and also manages the organisation. Product managers review requests and can send tickets directly to the Tech lead. They cannot assign work to developers or view their scores. Developers see their assigned projects and their own tickets and bugs, add tickets for themselves, and edit the title, details, priority, and due date of their own tickets. Tickets have **To do**, **In progress**, **Blocked**, **In review**, and **Done** states. Bugs have **Open**, **In progress**, **Fixed**, and **Verified** states. People from other teams, such as Sales, raise and follow requests for their team. An admin can mark a member as their **team lead**, which lets them add members and review requests. The server checks sessions, roles, project membership, and record ownership on every request.
 
 The database still calls a ticket a `task` (for example `type = 'task'`). Only the words people read changed. Old `/tasks` links redirect to `/tickets`.
 
@@ -100,19 +100,16 @@ Direct tickets go to the active admin or Tech lead with the email in `PRODUCT_TE
 
 ## Requests from other teams
 
-Sales, E-commerce, Influencer marketing, Digital marketing, Creative, Graphics, and any other team can ask the tech team for work here: a new tool, a change to a tool, a fix, a report, or access. A team can have as many **members** as it needs, and every member can raise requests. The tech lead marks who leads each team.
-
-Each request passes three people:
+Any department outside Tech can raise requests for work, such as a new tool, a fix, a report or access. An admin creates the team and marks who leads it on **Other teams**.
 
 ```text
-Requester raises it ──▶ With project manager ──▶ With tech lead ──▶ Assigned ──▶ In progress ──▶ Done
-                         forward, edit,            assign to a
-                         comment, or decline       developer, edit,
-                                                   comment, decline,
-                                                   or send back
+Team member raises a ticket → Team lead reviews it → Product manager reviews it → Tech if needed
 ```
 
-The tech lead can also act on a request that is still with a project manager. So a request never waits when no project manager is added yet, or when one is away.
+A team lead can add regular members with **My team → Add member**. Members sign in with their Microsoft work email. A lead can also add an active requester without a team by entering their existing work email. Admins manage who leads each team, team moves and archived teams.
+
+- **Team approval.** A member’s new ticket appears on their team lead’s **Approvals** page. The lead can approve and send it to Product, or decline and give a reason the requester can read. An admin can review on the department’s behalf. The requester can update or withdraw the ticket while it waits for their team to review it.
+- **Product review.** Approved tickets appear in the **Product queue**. Product managers can review requests, answer questions and hand work off to Tech. If a different team owns the tool or data, its lead must approve before Tech can assign the work. Tickets raised by team leads follow the usual route for the selected ticket type.
 
 - **Comments.** Everyone who can see a request can comment on it: the requester and their team, project managers, the tech lead, and the developer who has its ticket. The tech side can mark a comment **Tech team only**. A requester never receives those comments. A note written when forwarding or sending back is always tech team only. People remove their own comments. The tech lead can remove any comment.
 - **Files.** Requests, tickets, and bugs take files: images, PDFs, short videos, Word, Excel, PowerPoint, CSV, and text files, up to 10 MB each. Drop files on the panel, paste a screenshot, or choose several at once. A requester can attach files while raising a request. Images show a preview, and images, PDFs, and videos open in a new tab. The person who added a file can remove it, and so can the tech lead. Downloads use links that expire after five minutes.
@@ -123,7 +120,8 @@ The tech lead can also act on a request that is still with a project manager. So
 
   | Step | Who gets an email |
   | --- | --- |
-  | Request raised | Project managers, and a receipt to the person who raised it |
+  | Member ticket raised | The team leads, and a receipt to the requester |
+  | Team approval | The Product queue owner and the requester |
   | Forwarded | The tech lead and admins, and the requester |
   | Sent back | Project managers |
   | Assigned | The requester and the developer |
@@ -133,7 +131,7 @@ The tech lead can also act on a request that is still with a project manager. So
   | Message | The requester, for the tech side's messages; whoever has the request now, for the requester's messages and tech-team notes |
   | Done | The requester, when the ticket is approved or the bug verified |
 
-  When there is no project manager, the tech lead and admins get their emails. Nobody gets an email about their own step, except the receipt. Each person can turn request emails off on **My account**. Emails are written in the same database transaction as the change, then sent through Microsoft Graph from the connected mailbox. If sending is not set up, emails wait, and those from the last three days go out once it is. A daily job (`/api/cron/notifications`) sends anything still waiting. Admins see recent emails and send a test email under **Settings → Email notifications**.
+  For older requests without a queue owner, the tech lead and admins receive the initial request email if there is no Product manager. The requester receives a receipt even when they raised the ticket. Each person can turn request emails off on **My account**. Emails are written in the same database transaction as the change, then sent through Microsoft Graph from the connected mailbox. If sending is not set up, emails wait, and those from the last three days go out once it is. A daily job (`/api/cron/notifications`) sends anything still waiting. Admins see recent emails and send a test email under **Settings → Email notifications**.
 
 - **KPI Dashboard reminders.** At around 5:30 p.m. India time (`12:00 UTC`), Vercel calls `/api/cron/kpi-reminders` with the same `CRON_SECRET`. It sends one reminder from `tech@urbangabru.in` to each active developer, tech lead, and admin. The email asks them to log any work missing from the dashboard and update existing tickets. They get the reminder even when they have no tickets due. The job skips non-working days, full-day and half-day holidays, and people on full-day leave. People can turn off workspace emails on **My account**. Failed reminders appear in **Settings → Email notifications** and do not go out later.
 
@@ -141,17 +139,11 @@ The tech lead can also act on a request that is still with a project manager. So
   If your Microsoft admin later grants the app the application permission **Mail.Send**, you can set `MAIL_FROM` instead and leave no mailbox connected. A connected mailbox wins when both are set. Emails to test addresses ending in `.invalid` are never sent.
 - **Details panel.** Select a request to open its details, files, plan, and conversation. Its key is part of the address, for example `/requests?request=REQ-014`, so the link can be shared. A developer opens the request from its ticket.
 
-1. **Create teams and add their members.** On **Other teams**, an admin creates each team and adds its members, with a name and a work email. Tick **Team lead** for the people who lead the team. The first person added to a team starts ticked; untick it if they do not lead it. A team can have more than one team lead. Being a team lead changes how a person is shown, not what they can do. Each member signs in with the Microsoft work account for that email. Only the people an admin adds can sign in. To also let in everyone with a company email, an admin adds the domain, such as `urbangabru.in`, under **Who can sign in** on the same page. People who get in that way have no team until an admin sets it, under **People without a team**, and they cannot raise requests until then. Guest accounts, and people whose access was turned off, never get in that way.
-2. **Raise a request.** A member says what they need, picks **New tool** or **New feature** (the tech side can file it under another kind, such as something broken), which tool it is about (optional), how urgent it is, an optional date, and optional files. The request always goes to their own team, so the form shows the team instead of asking. They can change or withdraw a request until a project manager forwards it. After that, they add a comment instead.
-3. **Review and forward.** New requests land on **Requests**, the project managers' inbox. The most urgent come first, then the soonest needed, then the oldest. A project manager asks questions in the comments, corrects the details, and **forwards** the request to the tech lead, with an optional urgency change and a note for the tech lead. Or they **decline** it with a reason.
-4. **Assign or decline.** Forwarded requests wait in the tech lead's **To assign** tab. **Assign** makes a ticket, with an estimate and a date, or a bug, with a fix-by time, for a developer. A request about something broken starts as a bug. **Decline** needs a reason, and the person who asked reads it. **Send back** returns it to the project managers with a reason only the tech side sees.
-5. **Follow it.** The person who asked sees each request move from **With project manager** to **With tech lead**, **Assigned**, **In progress**, and **Done**, with who works on it and the planned date. A blocked ticket shows as in progress. Everyone in a team sees the team's requests, under the team's name on **My requests**, so nobody asks twice.
+On **My tickets**, members can follow tickets raised by anyone on their team. The ticket shows its current stage and who has it. Team leads also have **My team** for their roster and **Approvals** for tickets that need their review. An archived team keeps its old tickets and takes no new ones.
 
-The ticket or bug made from a request shows who asked and for which team. Its hours count like any other ticket. To give the work to another developer, change the ticket's owner. On **Other teams**, the tech lead also rename and archive teams. An archived team keeps its old requests and takes no new ones.
+Product managers see requests after team approval. They can review the ticket, its comments, files and work progress in the **Product queue**.
 
-A member's workspace has two pages: **My requests** and **My account**. They never see tickets, bugs, projects, people, or scores. On every request, the server allows a member to raise, change, and withdraw their own requests while a project manager has them, to comment on their team's requests, and to add files to them. A team lead cannot change a teammate's request either.
-
-A project manager's workspace has **Requests** and **My account**. They see every team's requests, with comments, files, and who works on each one. They cannot assign work, change people, or see tickets or scores. An admin or the tech lead adds project managers, with the role **Project manager**. A developer with open work or project memberships must hand those over before becoming a project manager.
+Apply migration `0019_team_request_approval` with `npm run db:migrate` before deploying. The new review step applies to tickets submitted after the change.
 
 Each member needs a Microsoft account in your organisation, as a member or an invited guest. Add members using their work email. Their Microsoft account is linked when they first sign in with that email. Also check this app's enterprise application in Microsoft Entra ID. When **Assignment required** is on, Microsoft lets in only assigned people. Assign the members, or their groups, to the app, or turn it off.
 

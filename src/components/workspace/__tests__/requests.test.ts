@@ -47,7 +47,7 @@ describe('requests from other teams', () => {
     const view = viewAs(data, 'demo-rahul');
     expect(view.currentUser.role).toBe('requester');
     expect(view.items).toEqual([]);
-    expect(view.members.map(m => m.id)).toEqual(['demo-rahul']);
+    expect(view.members.map(m => m.id)).toEqual(['demo-rahul', 'demo-zoya']);
     expect(view.projects).toEqual([]);
     expect(view.techRequests.length).toBeGreaterThan(0);
     expect(view.techRequests.every(r => r.departmentId === 'demo-team-2')).toBe(true);
@@ -72,6 +72,33 @@ describe('requests from other teams', () => {
     const raised = mutateDemo(data, action, view.currentUser).techRequests[0];
     expect(raised).toMatchObject({ tool: 'Commerce', toolId: 'demo-tool', approvalDepartmentId: 'demo-team-2' });
     expect(() => mutateDemo(data, { ...action, projectId: archived.id }, view.currentUser)).toThrow('Choose an active Tech project.');
+  });
+
+  it('requires tool-owner approval at Tech after a member’s team sends the request to Product', () => {
+    let data = demo();
+    const member = data.members.find(person => person.id === 'demo-zoya')!;
+    const teamLead = data.members.find(person => person.id === 'demo-rahul')!;
+    const toolOwner = data.members.find(person => person.id === 'demo-priya')!;
+    const product = data.members.find(person => person.role === 'project_manager')!;
+    const tech = data.members.find(person => person.role === 'tech_lead')!;
+    data.settings.helpdeskTools = [{ id: 'demo-tool', name: 'Commerce', owningDepartmentId: toolOwner.departmentId! }];
+    data = mutateDemo(data, { action: 'createTechRequest', ...ask, subtype: 'r_access_tool', departmentId: member.departmentId!, toolId: 'demo-tool',
+      answers: { accessAction: 'New access', accessLevel: 'Edit', forWhom: 'Me', reason: 'New project or task', duration: 'Permanent', ownsTool: 'No' } }, member);
+    const { id } = data.techRequests[0];
+    const approval = { action: 'decideDepartmentApproval', id, approved: true } as const;
+    expect(viewAs(data, toolOwner.id).techRequests.some(request => request.id === id)).toBe(false);
+    data = mutateDemo(data, approval, teamLead);
+    expect(requestStage(data, data.techRequests[0])).toBe('with_pm');
+    expect(viewAs(data, toolOwner.id).techRequests.some(request => request.id === id)).toBe(false);
+
+    data = mutateDemo(data, { action: 'rerouteTicket', id, subtype: 'r_access_tool', reason: 'Tech handles this access request.' }, product);
+    const ownerView = viewAs(data, toolOwner.id);
+    expect(ownerView.techRequests.find(request => request.id === id)).toBeDefined();
+    expect(requestStage(data, data.techRequests[0])).toBe('waiting_approval');
+    expect(requestPermissions({ ...data, currentUser: tech }, data.techRequests[0]).assign).toBe(false);
+    data = mutateDemo(data, approval, toolOwner);
+    expect(requestStage(data, data.techRequests[0])).toBe('with_lead');
+    expect(requestPermissions({ ...data, currentUser: tech }, data.techRequests[0]).assign).toBe(true);
   });
 
   it('requires only the visible answers for conditional access, account, and data forms', () => {

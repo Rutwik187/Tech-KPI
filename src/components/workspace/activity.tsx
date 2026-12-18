@@ -47,7 +47,7 @@ export function describeActivity(data: DashboardData, event: Activity): Line {
     }
     case 'ticket_request': return { area: 'work', text: verb === 'created' ? 'asked for a ticket' : `${verb} a ticket request`, target: null };
     case 'tech_request': {
-      const map: Record<string, string> = { created: 'raised', updated: 'changed', forwarded: 'forwarded to the tech lead', returned: 'sent back to project managers', assigned: 'assigned', declined: 'declined', commented: p.internal ? 'left a tech-team note on' : 'commented on', comment_removed: 'removed a comment on', withdrawn: 'withdrew' };
+      const map: Record<string, string> = { created: 'raised', updated: 'changed', team_approved: 'approved for Product review', department_approved: 'approved for Tech review', forwarded: 'forwarded to the tech lead', returned: 'sent back to project managers', assigned: 'assigned', declined: 'declined', commented: p.internal ? 'left a tech-team note on' : 'commented on', comment_removed: 'removed a comment on', withdrawn: 'withdrew' };
       return { area: 'requests', text: map[verb] ?? verb.replaceAll('_', ' '), target: requestTarget ?? text(words(p.title) ? `“${words(p.title)}”` : 'a withdrawn request') };
     }
     case 'attachment': return { area: request ? 'requests' : 'work', text: `${verb === 'added' ? 'attached' : 'removed'} ${words(p.name) || 'a file'} ${verb === 'added' ? 'to' : 'from'}`, target: requestTarget ?? itemTarget ?? text('a removed record') };

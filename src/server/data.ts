@@ -7,7 +7,7 @@ import { account, activities, attachments, departments, dueDateRequests, holiday
 import type { DashboardData, DueDateRequest, Member, RequestComment, RequestEvent, Role, TechRequest, TicketRequest, WorkItem } from "@/lib/types";
 import { withDefaults } from "./default-settings";
 import { memberRole, requireSession } from "./authz";
-import { isOrgAdmin, leadsWork, manageableRoles } from "@/lib/permissions";
+import { can, isOrgAdmin, leadsWork, manageableRoles } from "@/lib/permissions";
 import { hidePersonalAnswers } from "@/lib/helpdesk-form";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 
@@ -48,7 +48,7 @@ const assignee = alias(user, "assignee");
  * History steps a requester may read. Returning a request to a project manager, and comment removals, are tech-side
  * housekeeping, so the requester's history leaves them out. Their stage already shows where the request is.
  */
-const REQUESTER_EVENTS = new Set(["tech_request.created", "tech_request.rerouted", "tech_request.product_approved", "tech_request.department_approved", "tech_request.answered", "tech_request.closed", "tech_request.reopened", "tech_request.updated", "tech_request.forwarded", "tech_request.assigned", "tech_request.declined", "tech_request.plan_shared", "tech_request.plan_confirmed", "attachment.added", "attachment.removed"]);
+const REQUESTER_EVENTS = new Set(["tech_request.created", "tech_request.rerouted", "tech_request.product_approved", "tech_request.team_approved", "tech_request.department_approved", "tech_request.answered", "tech_request.closed", "tech_request.reopened", "tech_request.updated", "tech_request.forwarded", "tech_request.assigned", "tech_request.declined", "tech_request.plan_shared", "tech_request.plan_confirmed", "attachment.added", "attachment.removed"]);
 /** History steps everyone on the tech side reads. Comments are shown as comments, so they are not repeated as steps. */
 const HIDDEN_EVENTS = new Set(["tech_request.commented", "tech_request.comment_removed", "tech_request.plan_saved"]);
 
@@ -100,7 +100,7 @@ async function loadTechRequests(where: SQL | undefined, limit: number, viewer: R
   return rows.map(({ request, requesterName, item, assigneeName, queueOwnerName }) => ({
     id: request.id, key: `REQ-${String(request.sequence).padStart(3, "0")}`, requesterId: request.requesterId, requesterName, departmentId: request.departmentId,
     title: request.title, description: request.description, category: request.category, tool: request.tool, priority: request.priority, neededBy: request.neededBy,
-    toolId: request.toolId, approvalDepartmentId: request.approvalDepartmentId, departmentApprovedAt: request.departmentApprovedAt?.toISOString() ?? null,
+    toolId: request.toolId, teamApprovalStatus: request.teamApprovalStatus, approvalDepartmentId: request.approvalDepartmentId, departmentApprovedAt: request.departmentApprovedAt?.toISOString() ?? null,
     intake: requester && request.requesterId !== viewerId ? hidePersonalAnswers(request.intake) : request.intake, queueOwnerName, queueOwnerId: request.queueOwnerId, productApprovedAt: request.productApprovedAt?.toISOString() ?? null,
     status: request.status, forwardedById: request.forwardedById, forwardedAt: request.forwardedAt?.toISOString() ?? null,
     reviewedById: request.reviewedById, reviewedAt: request.reviewedAt?.toISOString() ?? null, reviewNote: request.reviewNote,
@@ -130,19 +130,31 @@ async function noProjectManager(): Promise<boolean> {
   return !row;
 }
 
-/** A requester sees the teams, their own requests, and their team's requests. No tickets, people, or scores. */
+const visibleToQueues = sql`(${techRequests.teamApprovalStatus} IS NULL OR ${techRequests.teamApprovalStatus} = 'approved')`;
+const withdrawn = alias(activities, "withdrawn");
+
+/** A requester sees their team's requests. Team leads also see their team roster and requests waiting for tool approval. */
 async function loadRequesterData(currentUser: Member): Promise<DashboardData> {
-  const [departmentRows, settingRows, requests, noManager, helpdeskProjects] = await Promise.all([
+  const departmentId = currentUser.departmentId;
+  const lead = can(currentUser, "department.lead") && !!departmentId;
+  const [departmentRows, settingRows, requests, noManager, helpdeskProjects, teammates] = await Promise.all([
     loadDepartments(),
     db.select().from(settings).where(eq(settings.id, 1)),
-    loadTechRequests(or(eq(techRequests.requesterId, currentUser.id), currentUser.departmentId ? eq(techRequests.departmentId, currentUser.departmentId) : undefined,
-      currentUser.isTeamLead && currentUser.departmentId ? and(eq(techRequests.approvalDepartmentId, currentUser.departmentId), eq(techRequests.status, "new"), sql`${techRequests.departmentApprovedAt} IS NULL`) : undefined), 300, "requester", currentUser.id),
+    loadTechRequests(or(eq(techRequests.requesterId, currentUser.id), departmentId ? eq(techRequests.departmentId, departmentId) : undefined,
+      lead ? and(eq(techRequests.approvalDepartmentId, departmentId), visibleToQueues, sql`${techRequests.departmentApprovedAt} IS NULL`,
+        or(eq(techRequests.status, "forwarded"), and(eq(techRequests.status, "new"),
+          sql`(${techRequests.teamApprovalStatus} IS NULL OR ${techRequests.intake}->>'queue' IS DISTINCT FROM 'product')`))) : undefined), 300, "requester", currentUser.id),
     noProjectManager(),
     db.select({ id: projects.id, name: projects.name }).from(projects)
       .where(and(eq(projects.isArchived, false), eq(projects.isAdhoc, false))).orderBy(asc(projects.name)),
+    lead ? db.select({ id: user.id, name: user.name, email: user.email, image: user.image, isTeamLead: memberProfiles.isTeamLead })
+      .from(user).innerJoin(memberProfiles, eq(memberProfiles.userId, user.id))
+      .where(and(eq(memberProfiles.departmentId, departmentId), eq(user.role, "requester"), eq(memberProfiles.isActive, true),
+        sql`${user.banned} IS NOT TRUE`, notInArray(user.id, [currentUser.id]))).orderBy(user.name) : [],
   ]);
   return {
-    currentUser, members: [currentUser], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [],
+    currentUser, members: [currentUser, ...teammates.map((member): Member => ({ ...member, role: "requester", departmentId, isActive: true, capacity: 0 }))],
+    projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [],
     settings: withDefaults(settingRows[0]?.value), mode: "live", departments: departmentRows, techRequests: requests,
     helpdeskProjects,
     ...(noManager ? { noProjectManager: true } : {}),
@@ -155,7 +167,7 @@ async function loadRequesterData(currentUser: Member): Promise<DashboardData> {
  */
 async function loadManagerData(currentUser: Member): Promise<DashboardData> {
   const [departmentRows, settingRows, requests, lead, helpdeskProjects] = await Promise.all([
-    loadDepartments(), db.select().from(settings).where(eq(settings.id, 1)), loadTechRequests(sql`(${techRequests.intake} IS NULL OR ${techRequests.intake}->>'queue' = 'product')`, 500, "project_manager"),
+    loadDepartments(), db.select().from(settings).where(eq(settings.id, 1)), loadTechRequests(and(visibleToQueues, sql`(${techRequests.intake} IS NULL OR ${techRequests.intake}->>'queue' = 'product')`), 500, "project_manager"),
     productLead(db),
     db.select({ id: projects.id, name: projects.name }).from(projects)
       .where(and(eq(projects.isArchived, false), eq(projects.isAdhoc, false))).orderBy(asc(projects.name)),
@@ -191,7 +203,7 @@ async function loadDashboardData(currentUser: Member): Promise<DashboardData> {
   ]);
   const itemIds = itemRows.map((item) => item.id);
   // The tech lead triages every team's requests. A developer sees the requests behind their own tickets and bugs.
-  const techRequestRows = isAdmin ? await loadTechRequests(undefined, 500, currentUser.role)
+  const techRequestRows = isAdmin ? await loadTechRequests(orgAdmin ? undefined : visibleToQueues, 500, currentUser.role)
     : itemIds.length ? await loadTechRequests(inArray(techRequests.itemId, itemIds), 500, "developer") : [];
   const assignedProjects = new Set(membershipRows.filter((row) => row.userId === currentUser.id).map((row) => row.projectId));
   const historicalProjects = new Set([...itemRows, ...requestRows].map((row) => row.projectId));
@@ -204,6 +216,12 @@ async function loadDashboardData(currentUser: Member): Promise<DashboardData> {
     ? await db.select().from(activities).where(orgAdmin ? undefined : and(sql`${activities.action} NOT LIKE 'department.%'`,
       // A removed requester has no account to match any more, so their removal is matched by the role it records.
       sql`NOT (${activities.action} LIKE 'member.%' AND ${activities.payload}->>'role' = 'requester')`,
+      sql`${activities.entityId} NOT IN (
+        SELECT ${techRequests.id}::text FROM ${techRequests} WHERE NOT ${visibleToQueues}
+        UNION ALL
+        SELECT ${withdrawn.entityId} FROM ${activities} AS ${sql.identifier("withdrawn")}
+        WHERE ${withdrawn.action} = 'tech_request.withdrawn' AND ${withdrawn.payload}->>'teamApprovalStatus' = 'pending'
+      )`,
       requesterIds.length ? notInArray(activities.entityId, requesterIds) : undefined)).orderBy(desc(activities.createdAt))
     : await db.select().from(activities).where(or(
       itemIds.length ? inArray(activities.entityId, itemIds) : undefined,

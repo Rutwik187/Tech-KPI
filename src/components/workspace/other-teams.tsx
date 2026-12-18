@@ -19,10 +19,36 @@ import { plural } from './timeline';
 
 type OtherTeamsProps = { data: DashboardData; mutate: MutationFn; busy: boolean; onAddMember: (departmentId?: string) => void; onEditMember: (member: Member) => void; onTeam: (department?: Department) => void };
 
+export function DepartmentMembers({ data }: { data: DashboardData }) {
+  return <Panel title="Members" count={data.members.length}>
+    <ul className="team-people-list">{data.members.map(member => <li key={member.id}>
+      <Avatar member={member} size="small" />
+      <span className="team-person-name"><strong>{member.name}{member.isTeamLead && <small className="lead-tag">Team lead</small>}</strong><span>{member.email}</span></span>
+    </li>)}</ul>
+  </Panel>;
+}
+
+export function DepartmentMemberForm({ team, mutate, busy, onClose }: { team: Department; mutate: MutationFn; busy: boolean; onClose: () => void }) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const name = String(fields.get('name')).trim();
+    const email = String(fields.get('email')).trim();
+    if (await mutate({ action: 'addDepartmentMember', name, email }, `${name} added to ${team.name}`)) onClose();
+  }
+  return <Modal title="Add member" subtitle={`They can sign in with their Microsoft work account and raise tickets for ${team.name}.`} onClose={onClose}>
+    <form onSubmit={submit}>
+      <FieldGroup className="modal-form-body">
+        <FormField>Full name<Input name="name" required maxLength={200} autoComplete="off" /></FormField>
+        <FormField>Microsoft work email<Input name="email" type="email" required autoComplete="off" /></FormField>
+      </FieldGroup>
+      <FormFooter busy={busy} onClose={onClose} label="Add member" />
+    </form>
+  </Modal>;
+}
+
 /**
- * Teams outside tech, such as Sales, and the people in them. The tech lead creates both, and marks who leads each team.
- * Everyone in a team signs in with their Microsoft work account and raises requests for it. Nobody else gets in,
- * unless the tech lead lets a work email domain in.
+ * Admins create teams outside Tech and choose who leads each team. Members use their Microsoft work accounts.
  */
 export function OtherTeams({ data, mutate, busy, onAddMember, onEditMember, onTeam }: OtherTeamsProps) {
   const [showArchived, setShowArchived] = useState(false);
@@ -148,7 +174,7 @@ function SignInPanel({ data, mutate, busy }: { data: DashboardData; mutate: Muta
   return <Panel title="Who can sign in" action={<Button variant="link" size="sm" onClick={() => setEditing(true)}>Change</Button>} className="sign-in-panel">
     <p className="panel-intro">{domains.length
       ? <>The people you add to a team can sign in. So can anyone in your Microsoft organisation with a work email on {domains.map(d => `@${d}`).join(' or ')}. They raise requests once you set their team.</>
-      : <>Only the people you add to a team can sign in. They use their Microsoft work account, with the email you add here.</>}</p>
+      : <>Only people added to a team can sign in. They use the Microsoft work email on their profile.</>}</p>
     {editing && <DomainForm data={data} mutate={mutate} busy={busy} onClose={() => setEditing(false)} />}
   </Panel>;
 }
@@ -170,7 +196,7 @@ function DomainForm({ data, mutate, busy, onClose }: { data: DashboardData; muta
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const ok = await mutate({ action: 'saveSettings', settings: { ...data.settings, requestDomains: domains } },
-      domains.length ? 'Saved. People with these work emails can sign in.' : 'Saved. Only the people you add to a team can sign in.');
+      domains.length ? 'Saved. People with these work emails can sign in.' : 'Saved. Only people added to a team can sign in.');
     if (ok) onClose();
   }
   return <Modal title="Who can sign in" subtitle="By default, only the people you add to a team can sign in. You can also let in everyone with a company work email." onClose={onClose}>
@@ -179,7 +205,7 @@ function DomainForm({ data, mutate, busy, onClose }: { data: DashboardData; muta
         <FieldLabel>Also let in everyone with a work email on</FieldLabel>
         {domains.length > 0
           ? <div className="domain-list">{domains.map(domain => <Badge key={domain} variant="secondary" className="domain-chip">@{domain}<Button type="button" variant="ghost" size="icon-xs" aria-label={`Remove ${domain}`} onClick={() => setDomains(domains.filter(d => d !== domain))}><X /></Button></Badge>)}</div>
-          : <p className="field-help">No domain. Only the people you add to a team can sign in.</p>}
+          : <p className="field-help">Only people added to a team can sign in.</p>}
         <div className="domain-add-row">
           <Input aria-label="Add a work email domain" placeholder="e.g. urbangabru.in" value={draft} onChange={event => { setDraft(event.target.value); setError(''); }} onKeyDown={onEnter} aria-invalid={!!error} />
           <Button type="button" variant="outline" disabled={!draft.trim()} onClick={add}><Plus data-icon="inline-start" />Add domain</Button>

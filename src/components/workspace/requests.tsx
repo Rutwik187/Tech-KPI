@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { useSearchParams } from 'next/navigation';
 import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CircleHelp, Clock3, Download, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Ticket, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
 import type { DashboardData, Member, RequestCategory, RequestComment, RequestEvent, RequestPlan, TechRequest, WorkItem } from '@/lib/types';
-import { productTasks, type ProductTask, catalogueToolForProject, legacyCategory, needsDepartmentReview, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
+import { productTasks, type ProductTask, catalogueToolForProject, legacyCategory, needsDepartmentReview, pendingApprovalDepartment, ticketCategories, ticketTypes, type TicketCategory } from '@/lib/helpdesk';
 import { canFastTrackChange, detailPrompt, EXPECTED_IMPACTS, filedAnswers, FULLY_BLOCKED, needsCostApproval, sameTicketAnswers, ticketFields, validateTicketAnswers, type TicketAnswers } from '@/lib/helpdesk-form';
 import { HelpdeskFields } from './helpdesk-fields';
 import { isOrgAdmin, leadsWork } from '@/lib/permissions';
@@ -106,19 +106,22 @@ function RequestProgress({ data, request }: { data: DashboardData; request: Tech
     const productStage = !request.productApprovedAt ? 'Approval' : !request.sharedPlan ? 'Ideation' : 'Discussion';
     const steps = category === 'query' ? ['Raised', queue === 'product' && !request.intake.forInput ? 'Product manager' : 'Tech lead', 'Answered']
       : queue === 'product' && category === 'request' && !smallChange && !request.intake.fromProduct && !request.intake.forInput ? ['Raised', 'Approval', 'Ideation', 'Discussion', 'Tech', 'Done']
-      : category === 'complaint' ? ['Raised', 'Tech', 'Fixing', 'Verify', 'Closed']
+      : category === 'complaint' ? ['Raised', ...(queue === 'product' ? ['Product'] : []), 'Tech', 'Fixing', 'Verify', 'Closed']
       : request.intake.fromProduct && stage === 'with_pm' ? ['Raised', 'Product', 'Tech', 'Done']
-      : request.approvalDepartmentId ? ['Raised', 'Approval', 'Tech', 'Done'] : ['Raised', 'Tech', 'Done'];
-    const active = category === 'query' ? (stage === 'answered' || stage === 'closed' ? 'Answered' : steps[1])
+      : ['Raised', 'Tech', 'Done'];
+    const queryStep = steps[1];
+    if (request.teamApprovalStatus) steps.splice(1, 0, 'Team approval');
+    if (request.approvalDepartmentId && steps.includes('Tech')) steps.splice(steps.indexOf('Tech'), 0, 'Tool approval');
+    const active = stage === 'waiting_approval' ? (request.teamApprovalStatus === 'pending' ? 'Team approval' : 'Tool approval')
+      : category === 'query' ? (stage === 'answered' || stage === 'closed' ? 'Answered' : queryStep)
       : stage === 'with_pm' && request.intake.fromProduct ? 'Product'
-      : stage === 'with_pm' ? productStage
-      : stage === 'waiting_approval' ? 'Approval'
+      : stage === 'with_pm' ? (category === 'request' ? productStage : 'Product')
       : stage === 'done' ? steps.at(-1)
       : category === 'complaint' && stage === 'checking' ? 'Verify'
       : category === 'complaint' && (stage === 'assigned' || stage === 'in_progress') ? 'Fixing' : 'Tech';
     const current = steps.indexOf(active ?? '');
     const complete = stage === 'done' || stage === 'closed';
-    const instruction = stage === 'waiting_approval' ? 'The team lead who owns this tool or data reviews it before Tech takes it.'
+    const instruction = stage === 'waiting_approval' ? (request.teamApprovalStatus === 'pending' ? 'The requester’s team lead reviews this ticket before it goes to Product.' : 'The team lead who owns this tool or data reviews it before Tech takes it.')
       : stage === 'answered' ? 'Read the answer and let the queue owner know if it helped.'
       : stage === 'closed' ? 'The query is closed.'
       : stage === 'with_pm' && request.intake.fromProduct ? 'Update the details and send the ticket back to Tech.'
@@ -126,6 +129,7 @@ function RequestProgress({ data, request }: { data: DashboardData; request: Tech
       : stage === 'with_pm' && category === 'request' ? (productStage === 'Approval' ? 'The Product manager reviews this with the CEO.'
         : productStage === 'Ideation' ? 'The Product manager is preparing a plan.' : request.sharedPlan?.confirmedAt ? 'The Product manager can now hand the confirmed plan to Tech.' : 'Review the plan before Product sends it to Tech.')
       : stage === 'with_pm' && category === 'query' ? 'The Product manager will reply here.'
+      : stage === 'with_pm' ? 'The Product manager will review this ticket.'
       : stage === 'with_lead' ? 'The Tech lead will review this ticket.'
       : stage === 'done' ? 'The work is complete.' : work ? `${work.assigneeName} has the work.` : '';
     return <div className="request-progress">
@@ -211,6 +215,7 @@ function TechRequestCard({ data, request, showRequester, onOpen, actions, childr
 }
 
 function requesterTicketStatus(request: TechRequest, stage: RequestStage) {
+  if (request.teamApprovalStatus === 'pending') return 'Waiting for team approval';
   if (stage === 'with_pm' && request.intake?.category === 'request') {
     if (!request.productApprovedAt) return 'In approval';
     if (!request.sharedPlan) return 'Being planned';
@@ -224,7 +229,7 @@ function requesterTicketStatus(request: TechRequest, stage: RequestStage) {
 function requesterTicketOwner(data: DashboardData, request: TechRequest, stage: RequestStage) {
   if (stage === 'answered') return request.requesterId === data.currentUser.id ? 'Your review' : `${request.requesterName}’s review`;
   if (stage === 'waiting_approval') {
-    const department = findDepartment(data, request.approvalDepartmentId);
+    const department = findDepartment(data, pendingApprovalDepartment(request));
     return department ? `${department.name} team lead` : 'Owning team lead';
   }
   if (stage === 'with_pm') {
@@ -240,11 +245,18 @@ function requesterTicketClosedAt(data: DashboardData, request: TechRequest, stag
   return request.history.findLast(event => event.action === 'tech_request.closed')?.createdAt;
 }
 
+export function DepartmentApprovals({ data, onOpen }: { data: DashboardData; onOpen: OpenRequest }) {
+  const approvals = data.techRequests.filter(request => requestPermissions(data, request).departmentApproval);
+  return <Panel title="Waiting for your review" count={approvals.length}>
+    {approvals.length ? <div className="request-list">{approvals.map(request => <TechRequestCard key={request.id} data={data} request={request} showRequester onOpen={onOpen} />)}</div>
+      : <EmptyState compact title="No tickets to approve" description="New tickets that need your review will appear here." />}
+  </Panel>;
+}
+
 export function MyRequests({ data, onOpen }: { data: DashboardData; onOpen: OpenRequest }) {
   const me = data.currentUser;
   const [tab, setTab] = useState<'open' | 'closed'>('open');
   const [categoryFilter, setCategoryFilter] = useState('all');
-  const approvals = data.techRequests.filter(request => requestPermissions(data, request).departmentApproval);
   const tickets = data.techRequests.filter(request => request.departmentId === me.departmentId || request.requesterId === me.id)
     .map(request => {
       const stage = requestStage(data, request);
@@ -257,11 +269,7 @@ export function MyRequests({ data, onOpen }: { data: DashboardData; onOpen: Open
     ? b.request.createdAt.localeCompare(a.request.createdAt)
     : (b.closedAt ?? b.request.updatedAt).localeCompare(a.closedAt ?? a.request.updatedAt));
 
-  return <>
-    {approvals.length > 0 && <Panel title="Department approvals" count={approvals.length}>
-      <div className="request-list">{approvals.map(request => <TechRequestCard key={request.id} data={data} request={request} showRequester onOpen={onOpen} />)}</div>
-    </Panel>}
-    <Card className="work-list-panel my-tickets-panel">
+  return <Card className="work-list-panel my-tickets-panel">
       <div className="work-list-tabs my-tickets-toolbar">
         <ToggleGroup type="single" value={tab} onValueChange={value => { if (value) setTab(value as typeof tab); }} className="status-tabs" aria-label="Filter by ticket status">
           <ToggleGroupItem value="open">Open<span className="tab-count">{filtered.length - closedCount}</span></ToggleGroupItem>
@@ -292,8 +300,7 @@ export function MyRequests({ data, onOpen }: { data: DashboardData; onOpen: Open
         </table>
       </div> : <EmptyState compact title={tab === 'open' ? 'No open tickets' : 'No closed tickets'}
         description={categoryFilter !== 'all' ? 'Choose another category to see more tickets.' : tab === 'open' ? 'Tickets raised by you or your team appear here.' : 'Completed and declined tickets appear here.'} />}
-    </Card>
-  </>;
+    </Card>;
 }
 
 type InboxTab = 'product' | 'approval' | 'answered' | 'with_pm' | 'with_lead' | 'active' | 'done' | 'declined' | 'all';
@@ -524,6 +531,8 @@ function eventText(data: DashboardData, request: TechRequest, event: RequestEven
   const name = typeof event.payload.name === 'string' ? event.payload.name : 'a file';
   switch (event.action) {
     case 'tech_request.created': return 'raised the request';
+    case 'tech_request.team_approved': return 'approved for Product review';
+    case 'tech_request.department_approved': return 'approved for Tech review';
     case 'tech_request.updated': {
       const fields = Array.isArray(event.payload.changes) ? event.payload.changes.map(key => FIELD_WORDS[String(key)]).filter(Boolean) : [];
       return fields.length ? `changed ${fields.length > 1 ? `${fields.slice(0, -1).join(', ')} and ${fields.at(-1)}` : fields[0]}` : 'changed the request';
@@ -561,8 +570,9 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
   const day = today(data.settings.timezone);
   const late = !!request.neededBy && request.neededBy < day && stage !== 'done' && stage !== 'declined';
   const forwardedBy = forwarder(request);
+  const teamReview = request.teamApprovalStatus === 'pending';
   async function copyLink() {
-    try { await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}?${REQUEST_PARAM}=${encodeURIComponent(request.key)}`); toast.success('Link copied'); }
+    try { await navigator.clipboard.writeText(`${window.location.origin}${routeFor(data, 'requests')}?${REQUEST_PARAM}=${encodeURIComponent(request.key)}`); toast.success('Link copied'); }
     catch { toast.error('Could not copy the link.'); }
   }
   const next = can.forInput || can.edit || can.forward || can.assign || can.decline || can.sendBack || can.change || can.approve || can.answer || can.respond || can.reroute || can.departmentApproval;
@@ -573,7 +583,7 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
       <div className="detail-status-row"><StageBadge stage={stage} />{request.intake ? <Badge variant="secondary">{TICKET_PRIORITIES.find(option => option.value === request.priority)?.label}</Badge> : <PriorityBadge priority={request.priority} />}<span className="request-category">{categoryIcons[request.category]}{request.intake ? `${ticketCategories[request.intake.category].label} · ${request.intake.label}` : categoryLabel(request.category)}</span></div>
       {next && <div className="detail-actions">
         {can.departmentApproval && <>
-          <Button size="sm" disabled={busy} onClick={() => void mutate({ action: 'decideDepartmentApproval', id: request.id, approved: true }, 'Approval recorded. Tech can now review this ticket.')}>Approve for Tech</Button>
+          <Button size="sm" disabled={busy} onClick={() => void mutate({ action: 'decideDepartmentApproval', id: request.id, approved: true }, teamReview ? 'Ticket approved and sent to Product.' : 'Approval recorded. Tech can now review this ticket.')}>{teamReview ? 'Approve and send to Product' : 'Approve for Tech'}</Button>
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('departmentDecline', request)}>Decline approval</Button>
         </>}
         {can.approve && <Button size="sm" disabled={busy} onClick={() => onAct('approve', request)}>Record approval</Button>}
@@ -942,7 +952,7 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
   const recorded = editing?.intake?.form;
   const [answersByType, setAnswersByType] = useState<Record<string, TicketAnswers>>(() =>
     recorded ? { [recorded.subtype]: recorded.answers } : {});
-  const editableAnswers = !!(recorded && editing?.status === 'new' && !editing.productApprovedAt && !editing.departmentApprovedAt);
+  const editableAnswers = !!(recorded && editing?.status === 'new' && !editing.productApprovedAt && !editing.departmentApprovedAt && (staff || editing.teamApprovalStatus !== 'approved'));
   const formKey = editing ? recorded?.subtype ?? '' : subtype;
   const [toolSearch, setToolSearch] = useState('');
   const [toolName, setToolName] = useState('');
@@ -1046,8 +1056,9 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
     && (!requiresKnownTarget || target));
   if (!editing) {
     const me = data.currentUser;
+    const teamReview = !me.isTeamLead && !!ownTeam;
     const queue = selected?.queue ?? (ticketCategory === 'query' ? 'product' : ticketCategory === 'complaint' ? 'tech' : undefined);
-    return <Modal title="Raise a ticket" subtitle="We’ll send your ticket to the right team. You can follow it here." onClose={onClose} wide
+    return <Modal title="Raise a ticket" subtitle={teamReview ? 'Your team lead reviews your ticket before it goes to Product.' : 'We’ll send your ticket to the right team. You can follow it here.'} onClose={onClose} wide
       titleIcon={<span className="intake-title-icon"><Ticket size={22} aria-hidden="true" /></span>}>
       <form onSubmit={submit} className="item-form">
         <div className="modal-form-body intake-body">
@@ -1097,8 +1108,8 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
               </FormField>
               <div className="intake-assignment">
                 <div>Assigned to <small>automatic</small></div>
-                <p role="status">{queue ? <><ArrowUpRight size={15} aria-hidden="true" />{queue === 'product' ? 'Product manager' : 'Tech lead'}</> : 'Set by ticket type'}</p>
-                {awaitsApproval && <span className="field-help">Department approval first</span>}
+                <p role="status">{teamReview ? 'Your team lead' : queue ? <><ArrowUpRight size={15} aria-hidden="true" />{queue === 'product' ? 'Product manager' : 'Tech lead'}</> : 'Set by ticket type'}</p>
+                {awaitsApproval && <span className="field-help">{teamReview ? 'The tool owner also reviews access before Tech assigns the work.' : 'Department approval first'}</span>}
               </div>
             </div>
           </IntakeSection>

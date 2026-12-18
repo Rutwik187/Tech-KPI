@@ -1441,11 +1441,10 @@ test('the tech lead declines a forwarded request with a reason, and a requester 
   expect((await readDemoData(page)).techRequests.some(request => request.title === 'Bulk order form for corporate gifting')).toBe(false);
 });
 
-test('the tech lead creates a team and adds its members, who raise requests and see each other\'s', async ({ page }) => {
+test('a department lead adds a member and approves their ticket before Product review', async ({ page }) => {
   await openDemo(page, 'other-teams');
   const viewAs = page.getByRole('combobox', { name: 'View the demo as', exact: true });
-  // Only the people the admin adds to a team can sign in, unless the admin lets a work email domain in.
-  await expect(page.locator('.sign-in-panel')).toContainText('Only the people you add to a team can sign in.');
+  await expect(page.locator('.sign-in-panel')).toContainText('Only people added to a team can sign in.');
   await page.getByRole('button', { name: 'New team', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('textbox', { name: 'Team name', exact: true }).fill('Customer support');
@@ -1466,34 +1465,34 @@ test('the tech lead creates a team and adds its members, who raise requests and 
   await expect(dialog).toBeHidden();
   await expect(support).toContainText('Sneha PillaiTeam lead');
 
-  // A team can have as many members as it needs. Each one can raise requests.
-  await support.getByRole('button', { name: 'Add member', exact: true }).click();
-  await expect(dialog.getByRole('checkbox', { name: /^Team lead/ })).not.toBeChecked();
-  await dialog.getByLabel(/^Full name/).fill('Farah Ali');
-  await dialog.getByLabel(/^Work email/).fill('farah.ali@urbangabru.in');
-  await dialog.getByRole('button', { name: 'Add member', exact: true }).click();
-  await expect(dialog).toBeHidden();
-  await expect(support.locator('.team-person-name strong')).toHaveText(['Sneha PillaiTeam lead', 'Farah Ali']);
-  await expect(page.locator('.team-overview-strip')).toContainText('8people who can raise requests');
-  const saved = await readDemoData(page);
-  const supportTeam = saved.departments.find(team => team.name === 'Customer support')!;
-  expect(saved.members.find(member => member.email === 'sneha.pillai@urbangabru.in')).toMatchObject({ role: 'requester', departmentId: supportTeam.id, isTeamLead: true });
-  expect(saved.members.find(member => member.email === 'farah.ali@urbangabru.in')).toMatchObject({ role: 'requester', departmentId: supportTeam.id, isTeamLead: false });
-
-  // An archived team leaves the list and takes no new requests.
+  // The admin still manages teams and access.
   await page.getByRole('button', { name: 'More actions for Graphics', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Archive team', exact: true }).click();
   await expect(page.locator('.other-team-card').filter({ hasText: 'Graphics' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /archived teams \(1\)/ })).toBeVisible();
 
-  // The new member raises a request. Other teams is for the tech team only.
+  const sidebar = page.locator('[data-slot="sidebar"]');
+  await chooseOption(page, viewAs, 'Sneha Pillai · Customer support team lead');
+  await sidebar.getByRole('link', { name: 'My team', exact: true }).click();
+  await page.getByRole('button', { name: 'Add member', exact: true }).click();
+  await dialog.getByLabel('Full name', { exact: true }).fill('Farah Ali');
+  await dialog.getByLabel('Microsoft work email', { exact: true }).fill('farah.ali@urbangabru.in');
+  await dialog.getByRole('button', { name: 'Add member', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('.team-person-name strong')).toHaveText(['Sneha PillaiTeam lead', 'Farah Ali']);
+  const saved = await readDemoData(page);
+  const supportTeam = saved.departments.find(team => team.name === 'Customer support')!;
+  expect(saved.members.find(member => member.email === 'sneha.pillai@urbangabru.in')).toMatchObject({ role: 'requester', departmentId: supportTeam.id, isTeamLead: true });
+  expect(saved.members.find(member => member.email === 'farah.ali@urbangabru.in')).toMatchObject({ role: 'requester', departmentId: supportTeam.id, isTeamLead: false });
+
   await chooseOption(page, viewAs, 'Farah Ali · Customer support team');
-  await expect(page.getByRole('heading', { name: 'This page is for the tech team' })).toBeVisible();
-  await page.locator('[data-slot="sidebar"]').getByRole('link', { name: 'My tickets', exact: true }).click();
+  await expect(sidebar.getByRole('link', { name: 'My team', exact: true })).toHaveCount(0);
+  await expect(sidebar.getByRole('link', { name: 'Approvals', exact: true })).toHaveCount(0);
+  await sidebar.getByRole('link', { name: 'My tickets', exact: true }).click();
   await page.getByRole('button', { name: 'Raise a ticket', exact: true }).first().click();
   await dialog.getByRole('button', { name: /^Complaint/ }).click();
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Complaint type' }), 'Something is broken');
-  await expect(dialog.getByRole('status')).toHaveText('Tech lead');
+  await expect(dialog.getByRole('status')).toHaveText('Your team lead');
   await expect(dialog.locator('.request-team-fact')).toContainText('Customer support');
   await expect(dialog.getByRole('combobox', { name: 'Priority' })).toHaveText('Select priority');
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Which project or tool?' }), 'Other');
@@ -1505,12 +1504,31 @@ test('the tech lead creates a team and adds its members, who raise requests and 
   await expect(dialog.getByRole('combobox', { name: 'Priority' })).toHaveText('P1 · Critical');
   await dialog.getByRole('button', { name: 'Raise ticket', exact: true }).click();
   await expect(dialog).toBeHidden();
+  const title = 'Coupon field rejects valid codes';
+  await expect(page.getByRole('row').filter({ hasText: title })).toContainText('Waiting for team approval');
 
-  // The team lead sees what their teammate raised, under their team's requests.
+  await chooseOption(page, viewAs, 'Kavya Menon · Product manager');
+  await page.getByRole('radio', { name: /^All/ }).click();
+  await expect(page.getByRole('row').filter({ hasText: title })).toHaveCount(0);
   await chooseOption(page, viewAs, 'Sneha Pillai · Customer support team lead');
-  await expect(page.getByRole('row').filter({ hasText: 'Coupon field rejects valid codes' })).toContainText('Farah Ali');
+  await sidebar.getByRole('link', { name: 'Approvals', exact: true }).click();
+  const pending = page.locator('.tech-request-card').filter({ hasText: title });
+  await expect(pending).toContainText('Farah Ali');
+  await pending.getByRole('button', { name: title, exact: true }).click();
+  await dialog.getByRole('button', { name: 'Approve and send to Product', exact: true }).click();
+  await expect(dialog.getByText(/approved for Product review/)).toBeVisible();
+  await closeDrawer(page);
+  await expect(page.getByText('No tickets to approve')).toBeVisible();
 
-  // Something broken starts as a bug, and an urgent one is critical. The tech lead can assign it before a project manager reviews it.
+  await chooseOption(page, viewAs, 'Kavya Menon · Product manager');
+  await sidebar.getByRole('link', { name: 'Product queue', exact: true }).click();
+  await page.getByRole('radio', { name: /^Approval/ }).click();
+  await page.getByRole('button', { name: title, exact: true }).click();
+  await dialog.getByRole('button', { name: /^Assign to / }).click();
+  await dialog.getByRole('button', { name: 'Assign ticket', exact: true }).click();
+  await closeDrawer(page);
+
+  // Product forwarded the complaint, so Tech can file it as a bug.
   await chooseOption(page, viewAs, 'Rohan Desai · Admin');
   await page.locator('[data-slot="sidebar"]').getByRole('link', { name: /^Tech queue/ }).click();
   const coupon = page.locator('.tech-request-card').filter({ hasText: 'Coupon field rejects valid codes' });
@@ -1522,7 +1540,7 @@ test('the tech lead creates a team and adds its members, who raise requests and 
   await expect(dialog).toBeHidden();
   const after = await readDemoData(page);
   const request = after.techRequests.find(row => row.title === 'Coupon field rejects valid codes')!;
-  expect(request).toMatchObject({ departmentId: supportTeam.id, status: 'assigned' });
+  expect(request).toMatchObject({ departmentId: supportTeam.id, status: 'assigned', teamApprovalStatus: 'approved' });
   expect(after.items.find(item => item.id === request.itemId)).toMatchObject({ type: 'bug', status: 'open', severity: 'critical', assigneeId: 'demo-arjun', estimateHours: 0 });
 });
 

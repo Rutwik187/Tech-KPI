@@ -123,6 +123,7 @@ export const techRequests = pgTable("tech_kpi_tech_request", {
   queueOwnerId: text("queue_owner_id").references(() => user.id, { onDelete: "set null" }),
   productApprovedAt: stamp("product_approved_at"),
   toolId: uuid("helpdesk_tool_id"),
+  teamApprovalStatus: text("team_approval_status").$type<NonNullable<TechRequest["teamApprovalStatus"]>>(),
   approvalDepartmentId: uuid("approval_department_id").references(() => departments.id),
   departmentApprovedAt: stamp("department_approved_at"),
   // The tool or system the request is about, such as Shopify or the CRM. Empty when the requester did not say.
@@ -142,6 +143,7 @@ export const techRequests = pgTable("tech_kpi_tech_request", {
   uniqueIndex("tech_kpi_tech_request_item_idx").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
   check("tech_kpi_tech_request_category", sql`${t.category} IN ('feature', 'tool', 'change', 'problem', 'data', 'access', 'other')`),
   check("tech_kpi_tech_request_status", sql`${t.status} IN ('new', 'forwarded', 'assigned', 'declined', 'answered', 'closed')`),
+  check("tech_kpi_tech_request_team_approval", sql`${t.teamApprovalStatus} = 'approved' OR (${t.teamApprovalStatus} = 'pending' AND ${t.status} = 'new' AND ${t.queueOwnerId} IS NULL) OR (${t.teamApprovalStatus} = 'declined' AND ${t.status} = 'declined')`),
   check("tech_kpi_tech_request_reviewed", sql`(${t.status} IN ('new', 'forwarded', 'answered', 'closed')) = (${t.reviewedAt} IS NULL)`),
   check("tech_kpi_tech_request_forwarded", sql`${t.status} <> 'forwarded' OR ${t.forwardedAt} IS NOT NULL`),
   check("tech_kpi_tech_request_decline_reason", sql`${t.status} <> 'declined' OR length(btrim(coalesce(${t.reviewNote}, ''))) > 0`),

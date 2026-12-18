@@ -1,5 +1,5 @@
 import { canFastTrackChange, hidePersonalAnswers, needsCostApproval, ticketFields, ticketWorkDescription, validateTicketAnswers, type TicketAnswers } from '@/lib/helpdesk-form';
-import { productIntake, type ProductTask, catalogueToolForProject, legacyCategory, needsDepartmentReview, ticketTypes } from '@/lib/helpdesk';
+import { productIntake, type ProductTask, catalogueToolForProject, heldByRequesterTeam, legacyCategory, legacyTicketTypes, needsDepartmentReview, pendingApprovalDepartment, ticketTypes } from '@/lib/helpdesk';
 import type { BugStatus, DashboardData, Department, DueDateRequest, Holiday, Leave, Member, Project, RequestCategory, RequestEvent, RequestPlan, RequestWork, Role, Settings, TaskStatus, TechRequest, TicketRequest, WorkItem } from '@/lib/types';
 import { ADHOC_PROJECT_ID } from '@/lib/project-defaults';
 import { can, isOrgAdmin, isTechTeam, leadsWork, manageableRoles, refusal, aRole, ROLE_NAMES } from '@/lib/permissions';
@@ -152,7 +152,7 @@ export function requestWork(data: DashboardData, request: TechRequest): RequestW
 }
 export function requestStage(data: DashboardData, request: TechRequest): RequestStage {
   // With no project manager in the workspace, a new request waits for the tech lead, so it never sits with nobody.
-  if (request.status === 'new' && request.approvalDepartmentId && !request.departmentApprovedAt) return 'waiting_approval';
+  if (pendingApprovalDepartment(request)) return 'waiting_approval';
   if (request.status === 'new') return (request.intake ? request.intake.queue === 'tech' : data.noProjectManager) ? 'with_lead' : 'with_pm';
   if (request.status === 'answered' || request.status === 'closed') return request.status;
   if (request.status === 'forwarded') return 'with_lead';
@@ -173,25 +173,25 @@ export function requestPermissions(data: DashboardData, request: TechRequest) {
   const lead = can(me, 'requests.assign'), manager = me.role === 'project_manager';
   if (request.intake) {
     const withTech = request.status === 'forwarded' || request.intake.queue === 'tech';
-    const owner = isOrgAdmin(me) || ((withTech ? me.role === 'tech_lead' : manager) && (!request.queueOwnerId || request.queueOwnerId === me.id));
+    const owner = !heldByRequesterTeam(request) && (isOrgAdmin(me) || ((withTech ? me.role === 'tech_lead' : manager) && (!request.queueOwnerId || request.queueOwnerId === me.id)));
     const fresh = request.status === 'new';
     const review = owner && (fresh || request.status === 'forwarded');
-    const waiting = !!request.approvalDepartmentId && !request.departmentApprovedAt;
+    const approvalDepartment = pendingApprovalDepartment(request);
     const productRequest = request.intake.category === 'request' && !withTech && !request.intake.fromProduct;
     const query = request.intake.category === 'query';
     const requester = me.role === 'requester' && request.requesterId === me.id;
     return {
-      departmentApproval: fresh && waiting && (isOrgAdmin(me) || !!me.isTeamLead && me.departmentId === request.approvalDepartmentId),
+      departmentApproval: !!approvalDepartment && (isOrgAdmin(me) || (can(me, 'department.lead') && me.departmentId === approvalDepartment && me.id !== request.requesterId)),
       edit: review, decline: review && !query, reroute: review,
       approve: owner && fresh && productRequest && !request.productApprovedAt,
-      forInput: manager && owner && fresh && !withTech && !request.intake.fromProduct && (query || !request.productApprovedAt || !request.sharedPlan?.confirmedAt),
+      forInput: manager && owner && fresh && !withTech && !request.intake.fromProduct && (query || (productRequest && (!request.productApprovedAt || !request.sharedPlan?.confirmedAt))),
       answer: review && query,
       respond: requester && request.status === 'answered',
       forward: owner && fresh && !withTech && !query && (!productRequest || !!request.productApprovedAt && !!request.sharedPlan?.confirmedAt),
-      assign: review && withTech && !query && !waiting && !request.intake.forInput, sendBack: owner && request.status === 'forwarded',
+      assign: review && withTech && !query && !approvalDepartment && !request.intake.forInput, sendBack: owner && request.status === 'forwarded',
       plan: owner && fresh && productRequest && !!request.productApprovedAt,
       confirmPlan: requester && fresh && !!request.sharedPlan && !request.sharedPlan.confirmedAt,
-      change: requester && fresh && !request.productApprovedAt && !request.departmentApprovedAt,
+      change: requester && fresh && !request.productApprovedAt && !request.departmentApprovedAt && request.teamApprovalStatus !== 'approved',
       internalComments: me.role !== 'requester',
     };
   }
@@ -354,6 +354,7 @@ export type Mutation =
   | { action: 'withdrawDueDateRequest'; id: string }
   | { action: 'updateItem'; id: string; patch: Partial<WorkItem>; reason?: string; reasonCategory?: string }
   | { action: 'createMember'; name: string; email: string; microsoftObjectId?: string; role: Member['role']; capacity: number; departmentId?: string | null; isTeamLead?: boolean }
+  | { action: 'addDepartmentMember'; name: string; email: string }
   | { action: 'updateMember'; id: string; patch: Partial<Member> }
   | { action: 'removeMember'; id: string }
   | { action: 'createProject'; name: string; color: string; description: string; memberIds: string[]; primaryMemberId: string | null; phases: PhaseDraft[]; startDate: string | null; targetDate: string | null }
@@ -397,6 +398,7 @@ export type QuickAction = { item: WorkItem; patch: Partial<WorkItem>; requireRea
 export type ModalState =
   | { type: 'item'; kind: 'task' | 'bug'; assigneeId?: string }
   | { type: 'member'; member?: Member; role?: Member['role']; departmentId?: string }
+  | { type: 'departmentMember' }
   | { type: 'department'; department?: Department }
   | { type: 'project'; project?: Project }
   | { type: 'leave'; userId?: string; days?: string[] }
@@ -606,6 +608,21 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
       next.members.push({ id, name: mutation.name, email: mutation.email.toLowerCase(), role: mutation.role, capacity: mutation.capacity, isActive: true, image: null, departmentId: mutation.role === 'requester' ? mutation.departmentId ?? null : null, isTeamLead: mutation.role === 'requester' && !!mutation.isTeamLead, ...(mutation.microsoftObjectId ? { microsoftObjectId: mutation.microsoftObjectId } : {}) });
       log(id, 'member.created', { name: mutation.name, role: mutation.role });
       break;
+    case 'addDepartmentMember': {
+      const { departmentId } = actor;
+      if (!next.departments.some(team => team.id === departmentId && !team.isArchived)) throw new Error('Choose an active team.');
+      const email = mutation.email.trim().toLowerCase();
+      const existing = next.members.find(member => member.email === email);
+      if (existing) {
+        if (existing.role !== 'requester' || !existing.isActive || existing.departmentId) throw new Error('This email already belongs to a member. Ask an admin if their access or team needs to change.');
+        Object.assign(existing, { departmentId, isTeamLead: false });
+        log(existing.id, 'member.updated', { role: 'requester', departmentId });
+      } else {
+        next.members.push({ id, name: mutation.name, email, role: 'requester', departmentId, isActive: true, isTeamLead: false, image: null, capacity: next.settings.defaultDevCapacityHours });
+        log(id, 'member.created', { name: mutation.name, role: 'requester', departmentId });
+      }
+      break;
+    }
     case 'removeMember': {
       const found = next.members.find(m => m.id === mutation.id);
       if (!found) break;
@@ -742,7 +759,9 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
       const fields: TechRequestInput = { title: mutation.title, description: mutation.description, category: mutation.category, tool: mutation.tool ?? '', priority: mutation.priority, neededBy: mutation.neededBy, departmentId: ownTeam };
       const sequence = Math.max(0, ...next.techRequests.map(r => Number(r.key.split('-').pop()) || 0)) + 1;
       const requestId = mutation.id ?? id;
-      let intake: TechRequest['intake'] = ticketTypes(next.settings).find(type => type.active && type.key === mutation.subtype);
+      const memberRequest = !actor.isTeamLead;
+      const subtype = mutation.subtype ?? (memberRequest ? legacyTicketTypes[fields.category] : undefined);
+      let intake: TechRequest['intake'] = ticketTypes(next.settings).find(type => type.active && type.key === subtype);
       if (mutation.subtype && !intake) throw new Error('Choose an active ticket type.');
       const tools = next.settings.helpdeskTools ?? [];
       const project = next.projects.find(project => project.id === mutation.projectId && !project.isArchived && !isAdhocProject(project));
@@ -758,14 +777,18 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
         if (!fields.tool && (intake.category === 'complaint' || ['q_howto', 'q_data', 'r_feature', 'r_change', 'r_access_tool', 'r_access_planner', 'r_data'].includes(intake.key))) {
           throw new Error('Choose the project or tool for this ticket.');
         }
-        const form = validateTicketAnswers(ticketFields(intake, fields.tool, activeDepartments(next).map(team => team.name)), mutation.answers ?? {});
-        if (form.error) throw new Error(form.error);
-        intake = { ...intake, form: { subtype: intake.key, category: intake.category, answers: form.answers } };
-        fields.tool = (fields.tool || String(form.answers.toolName ?? '')).slice(0, 120);
+        const form = mutation.subtype ? validateTicketAnswers(ticketFields(intake, fields.tool, activeDepartments(next).map(team => team.name)), mutation.answers ?? {}) : null;
+        if (form?.error) throw new Error(form.error);
+        intake = { ...intake, queue: memberRequest ? 'product' : intake.queue,
+          ...(form ? { form: { subtype: intake.key, category: intake.category, answers: form.answers } } : {}) };
+        fields.tool = (fields.tool || String(form?.answers.toolName ?? '')).slice(0, 120);
         fields.category = legacyCategory(intake);
       }
       if (!intake && !requesterCategories.some(c => c.value === fields.category)) throw new Error('Choose New tool or New feature.');
-      next.techRequests.unshift({ id: requestId, key: requestKey(sequence), requesterId: actor.id, requesterName: actor.name, ...fields, intake, toolId: tool?.id, approvalDepartmentId, status: 'new', forwardedById: null, forwardedAt: null, reviewedById: null, reviewedAt: null, reviewNote: null, itemId: null, work: null, createdAt: now, updatedAt: now, comments: [], history: [], attachmentCount: 0, plan: null, sharedPlan: null });
+      const owner = !memberRequest && intake ? next.members.find(m => m.isActive && m.role === (intake.queue === 'product' ? 'project_manager' : 'tech_lead')) : undefined;
+      next.techRequests.unshift({ id: requestId, key: requestKey(sequence), requesterId: actor.id, requesterName: actor.name, ...fields, intake, toolId: tool?.id, approvalDepartmentId,
+        teamApprovalStatus: memberRequest ? 'pending' : null, queueOwnerId: owner?.id ?? null, queueOwnerName: owner?.name ?? null,
+        status: 'new', forwardedById: null, forwardedAt: null, reviewedById: null, reviewedAt: null, reviewNote: null, itemId: null, work: null, createdAt: now, updatedAt: now, comments: [], history: [], attachmentCount: 0, plan: null, sharedPlan: null });
       step(next.techRequests[0], 'tech_request.created');
       break;
     }
@@ -775,7 +798,8 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
       if (own && mutation.patch.departmentId && mutation.patch.departmentId !== next.techRequests.find(r => r.id === mutation.id)?.departmentId) throw new Error('You raise requests for your own team only.');
       const request = next.techRequests.find(r => r.id === mutation.id && (!own || r.requesterId === actor.id));
       if (!request) throw new Error('This request was not found.');
-      if (own ? request.status !== 'new' : !requestPermissions({ ...next, currentUser: actor }, request).edit) throw new Error(stageMessage(request));
+      const permissions = requestPermissions({ ...next, currentUser: actor }, request);
+      if (!(own ? permissions.change : permissions.edit)) throw new Error(stageMessage(request));
       const changes = Object.keys(mutation.patch).filter(key => mutation.patch[key as keyof TechRequestInput] !== request[key as keyof TechRequestInput]);
       if (mutation.answers) {
         const intake = request.intake;
@@ -796,9 +820,12 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
       step(request, 'tech_request.updated', { changes, ...(own ? {} : { by: actor.role }) });
       break;
     }
-    case 'withdrawTechRequest':
-      next.techRequests = next.techRequests.filter(r => !(r.id === mutation.id && r.requesterId === actor.id && r.status === 'new'));
+    case 'withdrawTechRequest': {
+      const request = reviewable(mutation.id);
+      if (!requestPermissions({ ...next, currentUser: actor }, request).change) throw new Error(stageMessage(request));
+      next.techRequests = next.techRequests.filter(r => r.id !== request.id);
       break;
+    }
     case 'approveProductRequest':
     case 'answerQuery':
     case 'decideDepartmentApproval':
@@ -818,10 +845,16 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
             queueOwnerId: lead?.id, queueOwnerName: lead?.name, priority: mutation.priority ?? request.priority });
         }
       } else if (mutation.action === 'decideDepartmentApproval' && permissions.departmentApproval) {
+        const ownTeam = request.teamApprovalStatus === 'pending';
         if (mutation.approved) {
-          request.departmentApprovedAt = now;
-          step(request, 'tech_request.department_approved');
+          if (ownTeam) {
+            const manager = next.members.find(member => member.isActive && member.role === 'project_manager');
+            Object.assign(request, { teamApprovalStatus: 'approved', queueOwnerId: manager?.id ?? null, queueOwnerName: manager?.name ?? null });
+          } else request.departmentApprovedAt = now;
+          step(request, ownTeam ? 'tech_request.team_approved' : 'tech_request.department_approved');
         } else {
+          if (!mutation.reason || mutation.reason.trim().length < 3) throw new Error('Add a short reason for this change.');
+          if (ownTeam) request.teamApprovalStatus = 'declined';
           Object.assign(request, { status: 'declined', reviewedAt: now, reviewedById: actor.id, reviewNote: mutation.reason });
           step(request, 'tech_request.declined', {}, mutation.reason);
         }
@@ -837,7 +870,10 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
         if (!intake) throw new Error('Choose an active ticket type.');
         const tool = next.settings.helpdeskTools?.find(tool => tool.id === request.toolId);
         const approvalDepartmentId = needsDepartmentReview(intake) && tool?.owningDepartmentId !== request.departmentId ? tool?.owningDepartmentId : null;
-        Object.assign(request, { intake: { ...intake, form: request.intake?.form }, approvalDepartmentId, departmentApprovedAt: null, category: legacyCategory(intake), status: 'new', forwardedAt: null, forwardedById: null, productApprovedAt: null, plan: null, sharedPlan: null, priority: intake.category === 'complaint' ? request.priority : 'low' });
+        const owner = next.members.find(member => member.isActive && member.role === (intake.queue === 'product' ? 'project_manager' : 'tech_lead'));
+        Object.assign(request, { intake: { ...intake, form: request.intake?.form }, approvalDepartmentId, departmentApprovedAt: null, category: legacyCategory(intake), status: 'new',
+          queueOwnerId: owner?.id ?? null, queueOwnerName: owner?.name ?? null, forwardedAt: null, forwardedById: null, productApprovedAt: null, plan: null, sharedPlan: null,
+          priority: intake.category === 'complaint' ? request.priority : 'low' });
         comment(request, `Moved to ${intake.label}. ${mutation.reason}`, false);
         step(request, 'tech_request.rerouted');
       } else throw new Error(stageMessage(request));
@@ -970,8 +1006,10 @@ export function viewAs(data: DashboardData, viewerId: string | null): DashboardD
   if (leadsWork(viewer)) {
     // A tech lead sees the whole tech team, but not the people in teams outside tech, or changes to those teams.
     const requesterIds = new Set(data.members.filter(m => m.role === 'requester').map(m => m.id));
+    const privateRequests = new Set(data.techRequests.filter(heldByRequesterTeam).map(r => r.id));
     return { ...data, currentUser: viewer, members: data.members.filter(m => m.role !== 'requester'),
-      activities: data.activities.filter(a => !a.action.startsWith('department.') && !requesterIds.has(a.entityId)) };
+      techRequests: data.techRequests.filter(r => !privateRequests.has(r.id)),
+      activities: data.activities.filter(a => !a.action.startsWith('department.') && !requesterIds.has(a.entityId) && !privateRequests.has(a.entityId)) };
   }
   const requestsOnly = { members: [viewer], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [] };
   if (viewer.role === 'project_manager') {
@@ -979,12 +1017,15 @@ export function viewAs(data: DashboardData, viewerId: string | null): DashboardD
     return { ...data, ...requestsOnly, currentUser: viewer,
       productTechLead: data.members.find(m => m.isActive && m.role === 'tech_lead')?.name,
       helpdeskProjects: data.projects.filter(p => !p.isArchived && !isAdhocProject(p)).map(({ id, name }) => ({ id, name })),
-      techRequests: data.techRequests.filter(r => !r.intake || r.intake.queue === 'product').map(r => ({ ...r, work: requestWork(data, r) })) };
+      techRequests: data.techRequests.filter(r => !heldByRequesterTeam(r) && (!r.intake || r.intake.queue === 'product')).map(r => ({ ...r, work: requestWork(data, r) })) };
   }
   if (viewer.role === 'requester') {
     // Their own and their team's requests, each with a summary of the work it became. Nothing from the tech team's side.
-    const techRequests = data.techRequests.filter(r => r.requesterId === viewer.id || (!!viewer.departmentId && r.departmentId === viewer.departmentId)).map(r => forRequester({ ...r, work: requestWork(data, r) }, viewer.id));
+    const lead = can(viewer, 'department.lead');
+    const techRequests = data.techRequests.filter(r => r.requesterId === viewer.id || (!!viewer.departmentId && (r.departmentId === viewer.departmentId
+      || (lead && pendingApprovalDepartment(r) === viewer.departmentId)))).map(r => forRequester({ ...r, work: requestWork(data, r) }, viewer.id));
     return { ...data, ...requestsOnly, currentUser: viewer, techRequests,
+      members: lead ? data.members.filter(m => m.isActive && m.role === 'requester' && m.departmentId === viewer.departmentId) : [viewer],
       helpdeskProjects: data.projects.filter(project => !project.isArchived && !isAdhocProject(project)).map(({ id, name }) => ({ id, name })),
     };
   }
@@ -1006,7 +1047,7 @@ export function viewAs(data: DashboardData, viewerId: string | null): DashboardD
 }
 
 /** History steps a requester reads, as on the server. Returns to a project manager are tech-side housekeeping. */
-const REQUESTER_EVENTS = new Set(['tech_request.created', 'tech_request.updated', 'tech_request.forwarded', 'tech_request.assigned', 'tech_request.declined', 'tech_request.plan_shared', 'tech_request.plan_confirmed', 'attachment.added', 'attachment.removed']);
+const REQUESTER_EVENTS = new Set(['tech_request.created', 'tech_request.updated', 'tech_request.team_approved', 'tech_request.department_approved', 'tech_request.forwarded', 'tech_request.assigned', 'tech_request.declined', 'tech_request.plan_shared', 'tech_request.plan_confirmed', 'attachment.added', 'attachment.removed']);
 /** A request as its requester receives it: public comments only, and no tech-side notes in its history. */
 export function forRequester(request: TechRequest, viewerId = request.requesterId): TechRequest {
   const publicNote = (event: RequestEvent) => event.action === 'tech_request.declined' || event.action === 'tech_request.assigned' || event.action === 'tech_request.plan_shared';

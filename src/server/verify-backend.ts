@@ -354,7 +354,7 @@ async function main() {
     await mutate(developerCookie, { action: "createTechRequest", ...teamAsk }, 403);
     // Without a team, nobody raises requests: an admin sets the team first. Then requests always go to that team.
     await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk }, 403);
-    await mutate(adminCookie, { action: "updateMember", id: requesterFixture.userId, patch: { departmentId: requestTeam.id } });
+    await mutate(adminCookie, { action: "updateMember", id: requesterFixture.userId, patch: { departmentId: requestTeam.id, isTeamLead: true } });
     await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, departmentId: otherTeam.id }, 400);
     await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, departmentId: oldTeam.id }, 400);
     await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, neededBy: "2000-01-03" }, 400);
@@ -414,7 +414,7 @@ async function main() {
     adminView = await mutate(adminCookie, { action: "createMember", name: `${trace}-added`, email: `${trace}-added@example.invalid`, role: "requester", departmentId: requestTeam.id });
     const addedRequester = adminView.members.find((row) => row.email === `${trace}-added@example.invalid`)!; memberIds.add(addedRequester.id);
     assert.equal(addedRequester.role, "requester"); assert.equal(addedRequester.departmentId, requestTeam.id); checks += 2;
-    // A team has several members who raise requests. The tech lead marks who leads it, which changes nothing they can do.
+    // A team has several members who raise requests. An admin marks who leads it.
     adminView = await mutate(adminCookie, { action: "createMember", name: `${trace}-lead`, email: `${trace}-lead@example.invalid`, role: "requester", departmentId: requestTeam.id, isTeamLead: true });
     const addedLead = adminView.members.find((row) => row.email === `${trace}-lead@example.invalid`)!; memberIds.add(addedLead.id);
     assert.equal(addedLead.isTeamLead, true); assert.equal(addedRequester.isTeamLead, false); assert.equal(requesterStart.currentUser.isTeamLead, false); checks += 3;
@@ -424,9 +424,12 @@ async function main() {
     adminView = await mutate(adminCookie, { action: "updateMember", id: requesterFixture.userId, patch: { isTeamLead: true } });
     assert.deepEqual(adminView.members.filter((row) => row.departmentId === requestTeam.id && row.isTeamLead).map((row) => row.id).sort(), [addedLead.id, requesterFixture.userId].sort()); checks++;
     const leadView: DashboardData = await (await call("/api/data", requesterCookie)).json();
-    assert.equal(leadView.currentUser.isTeamLead, true); assert.equal(leadView.members.length, 1); assert.equal(leadView.items.length, 0); checks += 3;
+    assert.equal(leadView.currentUser.isTeamLead, true);
+    assert.deepEqual(leadView.members.map(member => member.id).sort(), [requesterFixture.userId, teammateFixture.userId, addedRequester.id, addedLead.id].sort());
+    assert.equal(leadView.items.length, 0); checks += 3;
     adminView = await mutate(adminCookie, { action: "updateMember", id: requesterFixture.userId, patch: { isTeamLead: false } });
     assert.equal(adminView.members.find((row) => row.id === requesterFixture.userId)?.isTeamLead, false); checks++;
+    await mutate(adminCookie, { action: "updateMember", id: requesterFixture.userId, patch: { isTeamLead: true } });
     // Someone who moves to the tech team leaves their other team, and no longer leads it.
     adminView = await mutate(adminCookie, { action: "updateMember", id: addedLead.id, patch: { role: "developer" } });
     assert.deepEqual(adminView.members.filter((row) => row.id === addedLead.id).map(({ role, departmentId, isTeamLead }) => ({ role, departmentId, isTeamLead })), [{ role: "developer", departmentId: null, isTeamLead: false }]); checks++;
@@ -467,6 +470,58 @@ async function main() {
     assert.equal(managerView.currentUser.role, "project_manager"); assert.equal(managerView.items.length, 0); assert.equal(managerView.members.length, 1);
     assert.equal(managerView.projects.length, 0); assert.equal(managerView.activities.length, 0); assert(!managerView.techRequests.some((request) => request.id === toDecline.id)); checks += 6;
     await call("/requests", managerCookie);
+
+    // A lead adds an ordinary member of their own team. Product only receives the member's request after team approval.
+    const invitation = { action: "addDepartmentMember", name: `${trace}-team-invite`, email: `${trace}-team-invite@example.invalid` };
+    await mutate(teammateCookie, invitation, 403);
+    await mutate(requesterCookie, { ...invitation, departmentId: otherTeam.id, isTeamLead: true }, 400);
+    await mutate(requesterCookie, { ...invitation, email: outsiderFixture.member.email }, 409);
+    const roster = await mutate(requesterCookie, invitation);
+    const invitedMember = roster.members.find(person => person.email === invitation.email)!;
+    assert.equal(invitedMember.departmentId, requestTeam.id);
+    assert.equal(invitedMember.role, "requester");
+    assert.equal(invitedMember.isTeamLead, false);
+    await mutate(requesterCookie, invitation, 409);
+    const invitedObjectId = randomUUID();
+    assert(await claimMicrosoftInvitation({ oid: invitedObjectId, tid: tenant, preferred_username: invitedMember.email }, tenant));
+    const invitedSession = await createOfflineSessionForUser(invitedMember.id, baseURL); extraFixtures.push(invitedSession);
+    const invitedCookie = invitedSession.cookieHeader;
+    await mutate(adminCookie, { action: "updateMember", id: outsiderFixture.userId, patch: { isTeamLead: true } });
+    const memberAsk = { action: "createTechRequest", ...teamAsk, title: `${trace}-team-approval` };
+    const memberRequest = (await mutate(invitedCookie, memberAsk)).techRequests.find(request => request.title === memberAsk.title)!;
+    ids.add(memberRequest.id);
+    assert.equal(memberRequest.teamApprovalStatus, "pending");
+    assert.equal(memberRequest.queueOwnerId, null);
+    const pendingLead: DashboardData = await (await call("/api/data", requesterCookie)).json();
+    assert(pendingLead.techRequests.some(request => request.id === memberRequest.id));
+    const pendingProduct: DashboardData = await (await call("/api/data", managerCookie)).json();
+    assert(!pendingProduct.techRequests.some(request => request.id === memberRequest.id));
+    await call(`/api/attachments?requestId=${memberRequest.id}`, managerCookie, undefined, 404);
+    await mutate(managerCookie, { action: "editTechRequest", id: memberRequest.id, patch: { title: "Early Product edit" } }, 404);
+    const approveMemberRequest = { action: "decideDepartmentApproval", id: memberRequest.id, approved: true };
+    await mutate(invitedCookie, approveMemberRequest, 403);
+    await mutate(outsiderCookie, approveMemberRequest, 403);
+    await mutate(requesterCookie, approveMemberRequest);
+    await mutate(requesterCookie, approveMemberRequest, 409);
+    await mutate(invitedCookie, { action: "withdrawTechRequest", id: memberRequest.id }, 409);
+    const approvedProduct: DashboardData = await (await call("/api/data", managerCookie)).json();
+    const handedOff = approvedProduct.techRequests.find(request => request.id === memberRequest.id)!;
+    assert.equal(handedOff.teamApprovalStatus, "approved");
+    assert.equal(handedOff.queueOwnerId, managerFixture.userId);
+    assert(handedOff.history.some(event => event.action === "tech_request.team_approved" && event.actorId === requesterFixture.userId));
+    const memberMail = await db.select({ kind: schema.notifications.kind, userId: schema.notifications.userId }).from(schema.notifications).where(eq(schema.notifications.entityId, memberRequest.id));
+    assert.deepEqual(memberMail.filter(mail => mail.kind === "request.created").map(mail => mail.userId).sort(), [invitedMember.id, requesterFixture.userId].sort());
+    assert.deepEqual(memberMail.filter(mail => mail.kind === "request.team_approved").map(mail => mail.userId).sort(), [invitedMember.id, managerFixture.userId].sort());
+
+    const memberDeclineTitle = `${trace}-team-decline`;
+    const memberDecline = (await mutate(invitedCookie, { ...memberAsk, title: memberDeclineTitle })).techRequests.find(request => request.title === memberDeclineTitle)!;
+    ids.add(memberDecline.id);
+    await mutate(requesterCookie, { action: "decideDepartmentApproval", id: memberDecline.id, approved: false, reason: "Already covered by our shared report." });
+    const declinedMember: DashboardData = await (await call("/api/data", invitedCookie)).json();
+    assert.equal(declinedMember.techRequests.find(request => request.id === memberDecline.id)?.reviewNote, "Already covered by our shared report.");
+    const afterDeclineProduct: DashboardData = await (await call("/api/data", managerCookie)).json();
+    assert(!afterDeclineProduct.techRequests.some(request => request.id === memberDecline.id)); checks += 14;
+
     const chosenId = randomUUID();
     requesterView = await mutate(requesterCookie, { action: "createTechRequest", id: chosenId, ...teamAsk, title: `${trace}-flow`, subtype: "r_tool", tool: "Shopify", projectId: undefined,
       answers: { toolCategory: "Automation", audience: "My team", frequency: "Daily", cost: "Yes", impact: "Time saved", hasTool: "No, suggest one" } });

@@ -17,7 +17,7 @@ import type { DataAction } from "./validation";
 import { DEFAULT_SETTINGS } from "./default-settings";
 import { creditedAt, dateKey, dueDateAfterHours, isWorkingDay, shiftDate, workingHoursBetween, type WorkCalendar } from "@/lib/kpi/calendar";
 import { linkMicrosoftAccount } from "./microsoft-accounts";
-import { productIntake, catalogueToolForProject, legacyCategory, legacyTicketTypes, needsDepartmentReview, ticketTypes, type TicketQueue } from "@/lib/helpdesk";
+import { productIntake, catalogueToolForProject, heldByRequesterTeam, legacyCategory, legacyTicketTypes, needsDepartmentReview, pendingApprovalDepartment, ticketTypes, type TicketQueue } from "@/lib/helpdesk";
 import { canFastTrackChange, needsCostApproval, sameTicketAnswers, ticketFields, ticketWorkDescription, validateTicketAnswers } from "@/lib/helpdesk-form";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 
@@ -206,6 +206,14 @@ async function savedActor(tx: Tx, actor: Member): Promise<Member> {
   if (!can(role, "people.manage")) throw new AppError("Only an admin or the tech lead can change people.", 403);
   return { ...actor, role };
 }
+async function savedRequester(tx: Tx, actor: Member): Promise<Member> {
+  const [row] = await tx.select({ role: user.role, banned: user.banned, profile: memberProfiles }).from(user)
+    .innerJoin(memberProfiles, eq(memberProfiles.userId, user.id)).where(eq(user.id, actor.id)).for("share");
+  if (!row || row.role !== "requester" || row.banned || !row.profile.isActive) {
+    throw new AppError("An active team membership is required.", 403);
+  }
+  return { ...actor, role: "requester", departmentId: row.profile.departmentId, isTeamLead: row.profile.isTeamLead };
+}
 /**
  * A person this actor may change, and the role they may give. An admin changes anyone. A tech lead changes developers and
  * project managers, and may make someone only a developer or a project manager. Nobody turns off or demotes themselves,
@@ -281,7 +289,7 @@ async function pendingDueDateRequest(tx: Tx, id: string) {
 }
 /** A team a request can go to. Archived teams keep their old requests but take no new ones. */
 async function activeDepartment(tx: Tx, id: string) {
-  const [department] = await tx.select().from(departments).where(eq(departments.id, id));
+  const [department] = await tx.select().from(departments).where(eq(departments.id, id)).for("share");
   if (!department || department.isArchived) throw new AppError("Choose a team from the list.");
   return department;
 }
@@ -323,6 +331,10 @@ async function queueOwner(tx: Tx, queue: TicketQueue) {
 }
 
 function requireQueueAccess(actor: Member, request: typeof techRequests.$inferSelect) {
+  if (heldByRequesterTeam(request)) {
+    if (!isOrgAdmin(actor)) throw new AppError("This request was not found.", 404);
+    throw new AppError("The requester’s team lead must review this ticket first.", 409);
+  }
   if (!request.intake || isOrgAdmin(actor)) return;
   const queue = request.status === "forwarded" ? "tech" : request.intake.queue;
   if (actor.role !== (queue === "product" ? "project_manager" : "tech_lead") || (request.queueOwnerId && request.queueOwnerId !== actor.id)) {
@@ -520,11 +532,11 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         if (form?.error) throw new AppError(form.error);
         // People raise requests for the team an admin put them in. Someone without a team waits until an admin sets it,
         // so nobody can choose a team and then read its requests.
-        const [profile] = await tx.select({ departmentId: memberProfiles.departmentId }).from(memberProfiles).where(eq(memberProfiles.userId, actor.id));
-        const departmentId = profile?.departmentId;
+        const requester = await savedRequester(tx, actor);
+        const departmentId = requester.departmentId;
         if (!departmentId) throw new AppError("An admin needs to add you to your team before you can raise a request.", 403);
         if (action.departmentId && action.departmentId !== departmentId) throw new AppError("You raise requests for your own team only.");
-        const [team] = await tx.select().from(departments).where(eq(departments.id, departmentId));
+        const [team] = await tx.select().from(departments).where(eq(departments.id, departmentId)).for("share");
         if (!team || team.isArchived) throw new AppError("Your team no longer takes requests. Ask an admin to move you to another team.");
         await assertNeededBy(tx, action.neededBy);
         if (action.id) {
@@ -533,16 +545,20 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
           const [ticket] = taken ? [] : await tx.select({ id: workItems.id }).from(workItems).where(eq(workItems.id, action.id));
           if (taken || ticket) throw new AppError("This request was already sent.", 409);
         }
+        const memberRequest = !requester.isTeamLead;
+        const ticketIntake = { ...intake, queue: memberRequest ? "product" as const : intake.queue,
+          ...(form ? { form: { subtype: intake.key, category: intake.category, answers: form.answers } } : {}) };
         const [request] = await tx.insert(techRequests).values({
           ...(action.id ? { id: action.id } : {}), requesterId: actor.id, departmentId, title: action.title, description: action.description,
           category: legacyCategory(intake),
-          intake: form ? { ...intake, form: { subtype: intake.key, category: intake.category, answers: form.answers } } : intake,
-          queueOwnerId: await queueOwner(tx, intake.queue),
+          intake: ticketIntake,
+          teamApprovalStatus: memberRequest ? "pending" : null,
+          queueOwnerId: memberRequest ? null : await queueOwner(tx, intake.queue),
           tool: (toolName || String(form?.answers.toolName ?? "")).slice(0, 120), toolId: tool?.id,
           approvalDepartmentId: needsDepartmentReview(intake) && tool?.owningDepartmentId !== departmentId ? tool?.owningDepartmentId ?? null : null,
           priority, neededBy: action.neededBy,
         }).returning();
-        await audit(tx, actor, request.id, "tech_request.created", { departmentId: request.departmentId, category: request.category, priority: request.priority, neededBy: request.neededBy, subtype: intake.key, queue: intake.queue });
+        await audit(tx, actor, request.id, "tech_request.created", { departmentId: request.departmentId, category: request.category, priority: request.priority, neededBy: request.neededBy, subtype: intake.key, queue: ticketIntake.queue });
         await tell({ kind: "request.created", requestId: request.id });
         break;
       }
@@ -559,7 +575,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
           if ((request.toolId || accessForm) && patch.tool !== undefined && patch.tool !== request.tool) throw new AppError("The selected tool is fixed for this ticket.");
           if (patch.category && patch.category !== request.category) throw new AppError("Use Change ticket type to move this ticket.");
           if (own && request.intake.category !== "complaint" && patch.priority && patch.priority !== request.priority) throw new AppError("The queue owner sets ticket priority.");
-          if (own && (request.productApprovedAt || request.departmentApprovedAt)) throw new AppError("This ticket was already approved. Add a comment instead.", 409);
+          if (own && (request.productApprovedAt || request.departmentApprovedAt || request.teamApprovalStatus === "approved")) throw new AppError("This ticket was already approved. Add a comment instead.", 409);
           if (request.intake.category === "complaint" && patch.tool === "") throw new AppError("Enter the tool or system where the problem happened.");
         }
         if (own && patch.category && patch.category !== request.category && !REQUESTER_KINDS.includes(patch.category)) throw new AppError("Choose New tool or New feature.");
@@ -591,11 +607,11 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
       }
       case "withdrawTechRequest": {
         const request = await openTechRequest(tx, action.id, ["new"], actor.id);
-        if (request.productApprovedAt || request.departmentApprovedAt) throw new AppError("This ticket was already approved. Add a comment instead.", 409);
+        if (request.productApprovedAt || request.departmentApprovedAt || request.teamApprovalStatus === "approved") throw new AppError("This ticket was already approved. Add a comment instead.", 409);
         const files = await tx.select({ objectKey: attachments.objectKey }).from(attachments).where(eq(attachments.requestId, request.id));
         removedObjects.push(...files.map((file) => file.objectKey));
         await tx.delete(techRequests).where(eq(techRequests.id, request.id));
-        await audit(tx, actor, request.id, "tech_request.withdrawn", { title: request.title });
+        await audit(tx, actor, request.id, "tech_request.withdrawn", { title: request.title, teamApprovalStatus: request.teamApprovalStatus });
         break;
       }
       case "approveProductRequest": {
@@ -618,20 +634,26 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         break;
       }
       case "decideDepartmentApproval": {
-        const request = await openTechRequest(tx, action.id, ["new"]);
-        if (!request.approvalDepartmentId || (!isOrgAdmin(actor) && !(actor.isTeamLead && actor.departmentId === request.approvalDepartmentId))) {
-          throw new AppError("Only the team lead of the owning department can review this ticket.", 403);
+        const reviewer = isOrgAdmin(actor) ? await savedActor(tx, actor) : await savedRequester(tx, actor);
+        const request = await openTechRequest(tx, action.id, ["new", "forwarded"]);
+        const approvingTeam = pendingApprovalDepartment(request);
+        if (!approvingTeam) throw new AppError("This ticket is no longer waiting for team approval.", 409);
+        if (!isOrgAdmin(reviewer) && (!can(reviewer, "department.lead") || reviewer.departmentId !== approvingTeam || reviewer.id === request.requesterId)) {
+          throw new AppError("Only a lead of the team reviewing this ticket can approve or decline it.", 403);
         }
-        if (request.departmentApprovedAt) throw new AppError("This ticket was already approved.", 409);
+        const ownTeam = request.teamApprovalStatus === "pending";
         const now = new Date();
         if (action.approved) {
-          await tx.update(techRequests).set({ departmentApprovedAt: now, updatedAt: now }).where(eq(techRequests.id, request.id));
-          await audit(tx, actor, request.id, "tech_request.department_approved", {});
-          await tell({ kind: "request.department_approved", requestId: request.id });
+          await tx.update(techRequests).set({ updatedAt: now, ...(ownTeam
+            ? { teamApprovalStatus: "approved", queueOwnerId: await queueOwner(tx, "product") }
+            : { departmentApprovedAt: now }) }).where(eq(techRequests.id, request.id));
+          await audit(tx, actor, request.id, ownTeam ? "tech_request.team_approved" : "tech_request.department_approved", {});
+          await tell({ kind: ownTeam ? "request.team_approved" : "request.department_approved", requestId: request.id });
         } else {
           requireReason(action.reason);
           const reason = action.reason!;
-          await tx.update(techRequests).set({ status: "declined", reviewedById: actor.id, reviewedAt: now, reviewNote: reason, updatedAt: now }).where(eq(techRequests.id, request.id));
+          await tx.update(techRequests).set({ status: "declined", reviewedById: actor.id, reviewedAt: now, reviewNote: reason, updatedAt: now,
+            ...(ownTeam ? { teamApprovalStatus: "declined" } : {}) }).where(eq(techRequests.id, request.id));
           await audit(tx, actor, request.id, "tech_request.declined", { by: actor.role }, reason);
           await tell({ kind: "request.declined", requestId: request.id, reason });
         }
@@ -958,21 +980,47 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }
         break;
       }
-      case "createMember": {
+      case "createMember":
+      case "addDepartmentMember": {
+        const scoped = action.action === "addDepartmentMember";
+        let ownTeam: string | undefined;
+        const email = action.email.trim().toLowerCase();
+        if (scoped) {
+          // Keep membership stable while an admin may also be changing the account.
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(7201201)`);
+          const lead = await savedRequester(tx, actor);
+          requireCapability(lead, "department.lead");
+          ownTeam = (await activeDepartment(tx, lead.departmentId!)).id;
+          const [existing] = await tx.select({ id: user.id, role: user.role, banned: user.banned, profile: memberProfiles }).from(user)
+            .leftJoin(memberProfiles, eq(memberProfiles.userId, user.id)).where(eq(user.email, email));
+          if (existing) {
+            if (existing.role !== "requester" || existing.banned || !existing.profile?.isActive || existing.profile.departmentId) {
+              throw new AppError("This email already belongs to a member. Ask an admin if their access or team needs to change.", 409);
+            }
+            await tx.update(memberProfiles).set({ departmentId: ownTeam, isTeamLead: false }).where(eq(memberProfiles.userId, existing.id));
+            await audit(tx, actor, existing.id, "member.updated", { role: "requester", departmentId: ownTeam });
+            break;
+          }
+        }
         const [saved] = await tx.select().from(settings).where(eq(settings.id, 1));
         const defaults = saved?.value ?? DEFAULT_SETTINGS;
-        const id = randomUUID(); const role = action.role ?? "developer"; const email = action.email.toLowerCase();
-        assertMayManage(await savedActor(tx, actor), null, role);
-        if (role !== "requester" && action.departmentId) throw new AppError("Only someone in a team outside tech has a team.");
+        const id = randomUUID();
+        const role = scoped ? "requester" : action.role ?? "developer";
+        const microsoftObjectId = scoped ? undefined : action.microsoftObjectId;
+        if (!scoped) {
+          assertMayManage(await savedActor(tx, actor), null, role);
+          if (role !== "requester" && action.departmentId) throw new AppError("Only someone in a team outside tech has a team.");
+        }
         await assertEmailFree(tx, email);
         // A requester belongs to a team, such as Sales, and may lead it. Nobody else has a team.
-        const departmentId = role === "requester" ? (await activeDepartment(tx, action.departmentId!)).id : null;
-        const isTeamLead = role === "requester" && !!action.isTeamLead;
+        const departmentId = scoped ? ownTeam! : role === "requester" ? (await activeDepartment(tx, action.departmentId!)).id : null;
+        const isTeamLead = !scoped && role === "requester" && !!action.isTeamLead;
         await tx.insert(user).values({ id, name: action.name, email, emailVerified: false, role: storedRole(role) });
         // Without an Object ID, the member links their Microsoft account on first sign-in with this work email.
-        if (action.microsoftObjectId) await linkMicrosoftAccount(tx, id, action.microsoftObjectId);
-        await tx.insert(memberProfiles).values({ userId: id, capacity: action.capacity ?? (leadsWork(role) ? defaults.defaultLeadCapacityHours : defaults.defaultDevCapacityHours), departmentId, isTeamLead });
-        await audit(tx, actor, id, "member.created", { name: action.name, role, departmentId, isTeamLead, microsoftObjectId: action.microsoftObjectId?.toLowerCase() ?? null });
+        if (microsoftObjectId) await linkMicrosoftAccount(tx, id, microsoftObjectId);
+        const capacity = (scoped ? undefined : action.capacity) ?? (leadsWork(role) ? defaults.defaultLeadCapacityHours : defaults.defaultDevCapacityHours);
+        await tx.insert(memberProfiles).values({ userId: id, capacity, departmentId, isTeamLead });
+        await audit(tx, actor, id, "member.created", { name: action.name, role, departmentId, isTeamLead, microsoftObjectId: microsoftObjectId?.toLowerCase() ?? null });
         break;
       }
       case "removeMember": {
