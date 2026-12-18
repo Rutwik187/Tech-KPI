@@ -20,7 +20,7 @@ export type Capability =
   | 'settings.manage'   // Working hours, score weights, bug targets, and holidays.
   | 'product.raise'     // Send Product tickets directly to the designated Tech lead.
   | 'requests.review'   // Correct, forward, and decline new requests.
-  | 'requests.assign'   // Assign, decline, and send back requests, at any review stage.
+  | 'requests.assign'   // Assign, complete, decline, and send back requests.
   | 'requests.raise'    // Raise requests for a team outside tech.
   | 'work.own';         // Own tickets and bugs, request tickets, hours, and leave.
 
@@ -94,7 +94,7 @@ export const ACTION_CAPABILITY = {
   editTechRequest: ['requests.review'], forwardTechRequest: ['requests.review'], declineTechRequest: ['requests.review'],
   approveProductRequest: ['requests.review'], answerQuery: ['requests.review'], respondToAnswer: ['requests.raise'], rerouteTicket: ['requests.review'],
   decideDepartmentApproval: ['department.lead', 'org.manage'],
-  assignTechRequest: ['requests.assign'], returnTechRequest: ['requests.assign'],
+  assignTechRequest: ['requests.assign'], completeTechRequest: ['requests.assign'], returnTechRequest: ['requests.assign'],
   addRequestComment: null, deleteRequestComment: null,
   savePlan: ['requests.review'], sharePlan: ['requests.review'], confirmPlan: ['requests.raise'],
   updateMyPreferences: null,
@@ -116,7 +116,7 @@ export const DENIED: Record<Capability, string> = {
   'settings.manage': 'Only the tech lead or an admin can change settings.',
   'product.raise': 'Only a Product manager can raise a Product ticket.',
   'requests.review': 'Only a Product manager, the tech lead, or an admin can review requests.',
-  'requests.assign': 'Only the tech lead or an admin can assign requests.',
+  'requests.assign': 'Only the tech lead or an admin can assign or complete requests.',
   'requests.raise': 'Requests come from other teams. Add a ticket instead.',
   'work.own': 'This is for developers, for their own work.',
 };

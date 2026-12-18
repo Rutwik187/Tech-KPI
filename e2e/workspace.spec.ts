@@ -1812,7 +1812,7 @@ test('a project manager writes a plan and sends it, and the team member confirms
   expect(pageErrors).toEqual([]);
 });
 
-test('Product manager raises a ticket directly to the Tech lead', async ({ page }) => {
+test('Product manager raises a ticket and the Tech lead completes it directly', async ({ page }) => {
   await openDemo(page, 'requests');
   const viewer = page.getByRole('combobox', { name: 'View the demo as' });
   await chooseOption(page, viewer, 'Kavya Menon · Product manager');
@@ -1829,10 +1829,26 @@ test('Product manager raises a ticket directly to the Tech lead', async ({ page 
   await expect(dialog.getByRole('heading', { name: title })).toBeVisible();
   await expect(dialog).toContainText('Siddharth Rao');
   await expect(dialog.getByText('Assign to a developer')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Mark complete' })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.getByRole('radio', { name: /^With Tech/ }).click();
   await expect(page.getByRole('button', { name: title })).toBeVisible();
   await chooseOption(page, viewer, 'Siddharth Rao · Tech lead');
   await page.getByRole('radio', { name: /^From Product/ }).click();
-  await expect(page.getByText(title, { exact: true })).toBeVisible();
+  const card = page.locator('.tech-request-card').filter({ hasText: title });
+  await card.getByRole('button', { name: 'Details', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Mark complete' })).toBeVisible();
+  await closeDrawer(page);
+  const before = await readDemoData(page);
+  await card.getByRole('button', { name: 'Mark complete' }).click();
+  await expect(card).toHaveCount(0);
+  const after = await readDemoData(page);
+  expect(after.items).toHaveLength(before.items.length);
+  expect(after.techRequests.find(request => request.title === title)).toMatchObject({ status: 'closed', itemId: null });
+  await chooseOption(page, viewer, 'Kavya Menon · Product manager');
+  await page.getByRole('radio', { name: /^Closed/ }).click();
+  const completed = page.getByRole('row').filter({ hasText: title });
+  await expect(completed).toContainText('Done');
+  await completed.getByRole('button', { name: title, exact: true }).click();
+  await expect(dialog.getByText('Completed by Siddharth Rao.')).toBeVisible();
 });

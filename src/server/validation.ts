@@ -174,6 +174,7 @@ export const actionSchema = z.discriminatedUnion("action", [
     estimateHours: z.number().gt(0, "Estimate the hours this work needs.").max(80).multipleOf(0.01).optional(), dueDate: date.nullable().optional(), note: reason.optional() }).strict()
     .refine((assign) => assign.type === "bug" || assign.estimateHours !== undefined, "Estimate the hours this work needs.")
     .refine((assign) => assign.type === "task" || (assign.estimateHours === undefined && !assign.dueDate), "A bug has a fix-by time instead of an estimate or a date."),
+  z.object({ action: z.literal("completeTechRequest"), id: uuid }).strict(),
   z.object({ action: z.literal("declineTechRequest"), id: uuid, reason: z.string().trim().min(3, "Say why you are declining, so the team knows what to do next.").max(2000) }).strict(),
   z.object({ action: z.literal("createDepartment"), name: departmentName }).strict(),
   z.object({ action: z.literal("updateDepartment"), id: uuid, name: departmentName.optional(), isArchived: z.boolean().optional() }).strict(),

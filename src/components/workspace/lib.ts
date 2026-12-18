@@ -154,7 +154,8 @@ export function requestStage(data: DashboardData, request: TechRequest): Request
   // With no project manager in the workspace, a new request waits for the tech lead, so it never sits with nobody.
   if (pendingApprovalDepartment(request)) return 'waiting_approval';
   if (request.status === 'new') return (request.intake ? request.intake.queue === 'tech' : data.noProjectManager) ? 'with_lead' : 'with_pm';
-  if (request.status === 'answered' || request.status === 'closed') return request.status;
+  if (request.status === 'answered') return 'answered';
+  if (request.status === 'closed') return request.intake?.category === 'query' ? 'closed' : 'done';
   if (request.status === 'forwarded') return 'with_lead';
   if (request.status === 'declined') return 'declined';
   const status = requestWork(data, request)?.status;
@@ -200,8 +201,8 @@ export function requestPermissions(data: DashboardData, request: TechRequest) {
     forInput: false, departmentApproval: false, approve: false, answer: false, respond: false, reroute: reviewable,
     edit: reviewable, forward: request.status === 'new' && (manager || lead), assign: lead && reviewable, decline: reviewable,
     sendBack: lead && request.status === 'forwarded',
-    // Project managers and the tech lead keep the plan until the request is declined. The requester confirms what was sent.
-    plan: (manager || lead) && request.status !== 'declined',
+    // The requester confirms what was sent.
+    plan: (manager || lead) && request.status !== 'declined' && request.status !== 'closed',
     confirmPlan: me.role === 'requester' && request.requesterId === me.id && !!request.sharedPlan && !request.sharedPlan.confirmedAt,
     change: me.role === 'requester' && request.requesterId === me.id && request.status === 'new',
     internalComments: me.role !== 'requester',
@@ -383,6 +384,7 @@ export type Mutation =
   | { action: 'rerouteTicket'; id: string; subtype: string; reason: string }
   | { action: 'returnTechRequest'; id: string; reason: string }
   | ({ action: 'assignTechRequest' } & AssignRequestInput)
+  | { action: 'completeTechRequest'; id: string }
   | { action: 'declineTechRequest'; id: string; reason: string }
   | { action: 'addRequestComment'; requestId: string; body: string; internal?: boolean }
   | { action: 'savePlan'; id: string; plan: RequestPlan }
@@ -431,6 +433,7 @@ function stageMessage(request: TechRequest) {
   return request.status === 'new' ? 'This request is still with a project manager.'
     : request.status === 'forwarded' ? 'A project manager already forwarded this request to the tech lead. Add a comment instead.'
     : request.status === 'assigned' ? 'This request is already assigned to a developer. Add a comment instead.'
+    : request.status === 'closed' ? 'This ticket is closed.'
     : 'This request was declined. Add a comment instead.';
 }
 
@@ -932,6 +935,14 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
       step(request, 'tech_request.declined', { by: actor.role }, mutation.reason);
       break;
     }
+    case 'completeTechRequest': {
+      const request = reviewable(mutation.id);
+      if (!requestPermissions({ ...next, currentUser: actor }, request).assign) throw new Error(stageMessage(request));
+      request.status = 'closed';
+      request.updatedAt = now;
+      step(request, 'tech_request.completed');
+      break;
+    }
     case 'addRequestComment': {
       const request = next.techRequests.find(r => r.id === mutation.requestId);
       if (!request) throw new Error('This request was not found.');
@@ -1047,7 +1058,7 @@ export function viewAs(data: DashboardData, viewerId: string | null): DashboardD
 }
 
 /** History steps a requester reads, as on the server. Returns to a project manager are tech-side housekeeping. */
-const REQUESTER_EVENTS = new Set(['tech_request.created', 'tech_request.updated', 'tech_request.team_approved', 'tech_request.department_approved', 'tech_request.forwarded', 'tech_request.assigned', 'tech_request.declined', 'tech_request.plan_shared', 'tech_request.plan_confirmed', 'attachment.added', 'attachment.removed']);
+const REQUESTER_EVENTS = new Set(['tech_request.created', 'tech_request.updated', 'tech_request.team_approved', 'tech_request.department_approved', 'tech_request.forwarded', 'tech_request.assigned', 'tech_request.completed', 'tech_request.declined', 'tech_request.plan_shared', 'tech_request.plan_confirmed', 'attachment.added', 'attachment.removed']);
 /** A request as its requester receives it: public comments only, and no tech-side notes in its history. */
 export function forRequester(request: TechRequest, viewerId = request.requesterId): TechRequest {
   const publicNote = (event: RequestEvent) => event.action === 'tech_request.declined' || event.action === 'tech_request.assigned' || event.action === 'tech_request.plan_shared';

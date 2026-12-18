@@ -48,7 +48,7 @@ const assignee = alias(user, "assignee");
  * History steps a requester may read. Returning a request to a project manager, and comment removals, are tech-side
  * housekeeping, so the requester's history leaves them out. Their stage already shows where the request is.
  */
-const REQUESTER_EVENTS = new Set(["tech_request.created", "tech_request.rerouted", "tech_request.product_approved", "tech_request.team_approved", "tech_request.department_approved", "tech_request.answered", "tech_request.closed", "tech_request.reopened", "tech_request.updated", "tech_request.forwarded", "tech_request.assigned", "tech_request.declined", "tech_request.plan_shared", "tech_request.plan_confirmed", "attachment.added", "attachment.removed"]);
+const REQUESTER_EVENTS = new Set(["tech_request.created", "tech_request.rerouted", "tech_request.product_approved", "tech_request.team_approved", "tech_request.department_approved", "tech_request.answered", "tech_request.closed", "tech_request.reopened", "tech_request.updated", "tech_request.forwarded", "tech_request.assigned", "tech_request.completed", "tech_request.declined", "tech_request.plan_shared", "tech_request.plan_confirmed", "attachment.added", "attachment.removed"]);
 /** History steps everyone on the tech side reads. Comments are shown as comments, so they are not repeated as steps. */
 const HIDDEN_EVENTS = new Set(["tech_request.commented", "tech_request.comment_removed", "tech_request.plan_saved"]);
 

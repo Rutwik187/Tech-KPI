@@ -98,6 +98,10 @@ const STEPS = ['Raised', 'Project manager', 'Tech lead', 'In progress', 'Done'];
 /** Raised, project manager, tech lead, in progress, done. Each step says who does what next, in plain words. */
 function RequestProgress({ data, request }: { data: DashboardData; request: TechRequest }) {
   const stage = requestStage(data, request);
+  if (request.status === 'closed' && stage === 'done') {
+    const completion = request.history.findLast(event => event.action === 'tech_request.completed');
+    return <p className="request-progress-line">{completion ? `Completed by ${completion.actorName}.` : 'This ticket is complete.'}</p>;
+  }
   const work = requestWork(data, request);
   // With no project manager, a request goes from raised straight to the tech lead, so that step is left out.
   if (request.intake) {
@@ -193,7 +197,7 @@ function TechRequestCard({ data, request, showRequester, onOpen, actions, childr
     <Button variant="ghost" className="request-title-link" onClick={() => onOpen(request)}>{request.title}</Button>
     <div className="request-facts">
       <span className="request-category">{categoryIcons[request.category]}{request.intake ? `${ticketCategories[request.intake.category].label} · ${request.intake.label}` : categoryLabel(request.category)}</span>
-      {request.intake && <Badge variant="outline">{request.status === 'forwarded' || request.itemId || request.intake.queue === 'tech' ? 'Tech' : 'Product'}</Badge>}
+      {request.intake && <Badge variant="outline">{request.status === 'forwarded' || stage === 'done' || request.itemId || request.intake.queue === 'tech' ? 'Tech' : 'Product'}</Badge>}
       {request.tool && <span className="request-tool">{request.tool}</span>}
       {request.intake ? <Badge variant="secondary">{TICKET_PRIORITIES.find(option => option.value === request.priority)?.label}</Badge> : <PriorityBadge priority={request.priority} />}
       {request.neededBy && <span className={clsx((late || soon) && 'due-overdue')}><CalendarDays />Needed by {displayDate(request.neededBy, { weekday: 'short' })}</span>}
@@ -240,7 +244,7 @@ function requesterTicketOwner(data: DashboardData, request: TechRequest, stage: 
 }
 
 function requesterTicketClosedAt(data: DashboardData, request: TechRequest, stage: RequestStage) {
-  if (stage === 'done') return requestWork(data, request)?.doneAt;
+  if (stage === 'done') return requestWork(data, request)?.doneAt ?? request.history.findLast(event => event.action === 'tech_request.completed')?.createdAt;
   if (stage === 'declined') return request.reviewedAt;
   return request.history.findLast(event => event.action === 'tech_request.closed')?.createdAt;
 }
@@ -318,7 +322,7 @@ function inboxTabs(lead: boolean, noManager = false): { id: InboxTab; label: str
     { id: 'declined', label: 'Declined', stages: ['declined'] },
     { id: 'all', label: 'All', stages: ALL_STAGES }];
 }
-type InboxProps = { data: DashboardData; onOpen: OpenRequest; onAct: ActOnRequest; onOpenItem: (id: string) => void; busy: boolean };
+type InboxProps = { data: DashboardData; onOpen: OpenRequest; onAct: ActOnRequest; onOpenItem: (id: string) => void; mutate: MutationFn; busy: boolean };
 
 const PRODUCT_TABS = [
   { id: 'queries', label: 'Queries' },
@@ -441,7 +445,7 @@ export function RequestInbox(props: InboxProps) {
     : <TechQueue {...props} />;
 }
 
-function TechQueue({ data, onOpen, onAct, onOpenItem, busy }: InboxProps) {
+function TechQueue({ data, onOpen, onAct, onOpenItem, mutate, busy }: InboxProps) {
   const query = useSearchParams();
   const lead = leadsWork(data.currentUser);
   const noManager = !!data.noProjectManager;
@@ -476,6 +480,7 @@ function TechQueue({ data, onOpen, onAct, onOpenItem, busy }: InboxProps) {
     if (!can.decline && !can.forward && !can.assign) return undefined;
     return <>
       {can.decline && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('decline', request)}><X data-icon="inline-start" />Decline</Button>}
+      {can.assign && <CompleteRequestButton request={request} mutate={mutate} busy={busy} />}
       {lead ? can.assign && <Button size="sm" disabled={busy} onClick={() => onAct('assign', request)}><Check data-icon="inline-start" />Assign</Button>
         : can.forward && <Button size="sm" disabled={busy} onClick={() => onAct('forward', request)}><Forward data-icon="inline-start" />Forward</Button>}
     </>;
@@ -546,6 +551,7 @@ function eventText(data: DashboardData, request: TechRequest, event: RequestEven
       return `assigned it to ${owner ?? request.work?.assigneeName ?? 'a developer'}${event.payload.type === 'bug' ? ' as a bug' : ''}`;
     }
     case 'tech_request.declined': return 'declined it';
+    case 'tech_request.completed': return 'marked it complete';
     case 'tech_request.plan_shared': return `sent version ${event.payload.version ?? ''} of the plan`;
     case 'tech_request.plan_confirmed': return `confirmed version ${event.payload.version ?? ''} of the plan`;
     case 'attachment.added': return `added ${name}`;
@@ -555,6 +561,12 @@ function eventText(data: DashboardData, request: TechRequest, event: RequestEven
 }
 
 type DrawerProps = { data: DashboardData; request: TechRequest; mutate: MutationFn; busy: boolean; onClose: () => void; onAct: ActOnRequest; onEdit: (request: TechRequest) => void; onOpenItem?: (id: string) => void; onFilesChanged?: () => void };
+
+function CompleteRequestButton({ request, mutate, busy }: { request: TechRequest; mutate: MutationFn; busy: boolean }) {
+  return <Button variant="outline" size="sm" disabled={busy} onClick={() => void mutate({ action: 'completeTechRequest', id: request.id }, 'Ticket marked complete')}>
+    Mark complete
+  </Button>;
+}
 
 /**
  * Everything about one request, for everyone who can see it: details, progress, files, comments, and history.
@@ -594,6 +606,7 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
           <Button variant="outline" size="sm" disabled={busy} onClick={() => void mutate({ action: 'respondToAnswer', id: request.id, accepted: false }, 'Query reopened')}>Not answered</Button>
         </>}
         {can.assign && <Button size="sm" disabled={busy} onClick={() => onAct('assign', request)}><Check data-icon="inline-start" />Assign to a developer</Button>}
+        {can.assign && <CompleteRequestButton request={request} mutate={mutate} busy={busy} />}
         {(can.forward || can.forInput) && <Button size="sm" disabled={busy || (can.forInput && !data.productTechLead)} onClick={() => onAct('forward', request)}><Forward data-icon="inline-start" />{data.productTechLead ? 'Assign to ' + data.productTechLead : can.forInput ? 'Tech lead unavailable' : 'Forward to the tech lead'}</Button>}
         {can.edit && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('edit', request)}><Pencil data-icon="inline-start" />Edit</Button>}
         {can.sendBack && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('sendBack', request)}><Undo2 data-icon="inline-start" />Send back</Button>}

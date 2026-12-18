@@ -471,6 +471,27 @@ async function main() {
     assert.equal(managerView.projects.length, 0); assert.equal(managerView.activities.length, 0); assert(!managerView.techRequests.some((request) => request.id === toDecline.id)); checks += 6;
     await call("/requests", managerCookie);
 
+    // Tech can finish a request directly and notify the requester without creating work for a developer.
+    const directTitle = `${trace}-complete-directly`;
+    const directView = await mutate(requesterCookie, { action: "createTechRequest", ...teamAsk, title: directTitle });
+    const directRequest = directView.techRequests.find((request) => request.title === directTitle)!; ids.add(directRequest.id);
+    const complete = { action: "completeTechRequest", id: directRequest.id };
+    await mutate(managerCookie, complete, 403);
+    await mutate(requesterCookie, complete, 403);
+    const beforeCompletion: DashboardData = await (await call("/api/data", adminCookie)).json();
+    const afterCompletion = await mutate(adminCookie, complete);
+    assert.equal(afterCompletion.items.length, beforeCompletion.items.length);
+    assert.equal(afterCompletion.techRequests.find((request) => request.id === directRequest.id)?.itemId, null);
+    await mutate(adminCookie, complete, 409);
+    await mutate(adminCookie, { action: "completeTechRequest", id: raised.id }, 409);
+    const requesterCompleted: DashboardData = await (await call("/api/data", requesterCookie)).json();
+    const completed = requesterCompleted.techRequests.find((request) => request.id === directRequest.id)!;
+    assert.equal(completed.status, "closed");
+    assert.equal(completed.history.find((event) => event.action === "tech_request.completed")?.actorId, fixture.userId);
+    const doneMail = await db.select({ userId: schema.notifications.userId }).from(schema.notifications)
+      .where(and(eq(schema.notifications.entityId, directRequest.id), eq(schema.notifications.kind, "request.done")));
+    assert.deepEqual(doneMail, [{ userId: requesterFixture.userId }]); checks += 5;
+
     // A lead adds an ordinary member of their own team. Product only receives the member's request after team approval.
     const invitation = { action: "addDepartmentMember", name: `${trace}-team-invite`, email: `${trace}-team-invite@example.invalid` };
     await mutate(teammateCookie, invitation, 403);
@@ -526,6 +547,7 @@ async function main() {
     requesterView = await mutate(requesterCookie, { action: "createTechRequest", id: chosenId, ...teamAsk, title: `${trace}-flow`, subtype: "r_tool", tool: "Shopify", projectId: undefined,
       answers: { toolCategory: "Automation", audience: "My team", frequency: "Daily", cost: "Yes", impact: "Time saved", hasTool: "No, suggest one" } });
     const flow = requesterView.techRequests.find((request) => request.title === `${trace}-flow`)!; ids.add(flow.id);
+    await mutate(adminCookie, { action: "completeTechRequest", id: flow.id }, 409);
     assert.equal(flow.id, chosenId); assert.equal(flow.tool, "Shopify"); assert.equal(flow.category, "tool"); assert.equal(flow.status, "new"); checks += 4;
     await mutate(requesterCookie, { action: "createTechRequest", id: chosenId, ...teamAsk, title: `${trace}-same-id` }, 409);
     await mutate(managerCookie, { action: "createTechRequest", ...teamAsk }, 403);

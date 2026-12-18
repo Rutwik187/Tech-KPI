@@ -348,7 +348,7 @@ export function Workspace({ initialData, children }: { initialData: DashboardDat
           {page === 'approvals' && <DepartmentApprovals data={data} onOpen={openRequest} />}
           {page === 'account' && <Account data={data} mutate={mutate} busy={busy} />}
         </> : isManager ? <>
-          {(page === 'dashboard' || page === 'requests') && <RequestInbox key={`${data.currentUser.role}?${listQuery}`} data={data} onOpen={openRequest} onAct={actOnRequest} onOpenItem={openItem} busy={busy} />}
+          {(page === 'dashboard' || page === 'requests') && <RequestInbox key={`${data.currentUser.role}?${listQuery}`} data={data} onOpen={openRequest} onAct={actOnRequest} onOpenItem={openItem} mutate={mutate} busy={busy} />}
           {page === 'account' && <Account data={data} mutate={mutate} busy={busy} />}
         </> : <>
           {page === 'dashboard' && isAdmin && <OrgOverview data={data} />}
@@ -356,7 +356,7 @@ export function Workspace({ initialData, children }: { initialData: DashboardDat
           {(page === 'tickets' || page === 'bugs') && <WorkList key={`${page}?${listQuery}`} data={data} kind={page === 'tickets' ? 'task' : 'bug'} onOpen={openItem} onAction={act} onExtend={extendTicket} onAddHours={addHours} onAdd={addItem} busy={busy} />}
           {page === 'leave' && <LeavePage data={data} mutate={mutate} busy={busy} onAdd={start => setModal({ type: 'leave', userId: start?.userId, days: start?.days })} />}
           {page === 'approvals' && <Approvals data={data} onOpen={openItem} onAction={act} onRequest={() => addItem('task')} mutate={mutate} busy={busy} />}
-          {page === 'requests' && <RequestInbox key={`${data.currentUser.role}?${listQuery}`} data={data} onOpen={openRequest} onAct={actOnRequest} onOpenItem={openItem} busy={busy} />}
+          {page === 'requests' && <RequestInbox key={`${data.currentUser.role}?${listQuery}`} data={data} onOpen={openRequest} onAct={actOnRequest} onOpenItem={openItem} mutate={mutate} busy={busy} />}
           {page === 'standup' && <Standup data={data} week={week} onOpen={openItem} onAction={act} onAdd={addItem} mutate={mutate} busy={busy} />}
           {page === 'team' && <Team data={data} week={week} onEdit={m => setModal({ type: 'member', member: m })} onLeave={userId => setModal({ type: 'leave', userId })} mutate={mutate} onOpen={openItem} />}
           {page === 'other-teams' && <OtherTeams data={data} mutate={mutate} busy={busy} onAddMember={departmentId => setModal({ type: 'member', role: 'requester', departmentId })} onEditMember={m => setModal({ type: 'member', member: m })} onTeam={department => setModal({ type: 'department', department })} />}

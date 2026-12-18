@@ -33,7 +33,8 @@ export interface Department { id: string; name: string; position: number; isArch
 export type RequestCategory = 'feature' | 'tool' | 'change' | 'problem' | 'data' | 'access' | 'other';
 /**
  * Where a request is in its flow. `new` waits for a project manager. `forwarded` waits for the tech lead.
- * `assigned` became a ticket or a bug. `declined` was closed with a reason the requester reads.
+ * `assigned` became a ticket or a bug. `closed` means a query was accepted or Tech completed the request directly.
+ * `declined` was closed with a reason the requester reads.
  */
 export type TechRequestStatus = 'new' | 'forwarded' | 'assigned' | 'declined' | 'answered' | 'closed';
 /** A message on a request. An internal one is for the tech side only: project managers, the tech lead, and developers. */

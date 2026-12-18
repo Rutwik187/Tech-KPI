@@ -342,13 +342,25 @@ function requireQueueAccess(actor: Member, request: typeof techRequests.$inferSe
   }
 }
 
+function requireTechWorkReady(actor: Member, request: typeof techRequests.$inferSelect) {
+  requireQueueAccess(actor, request);
+  if (request.approvalDepartmentId && !request.departmentApprovedAt) {
+    throw new AppError("The department that owns this tool must approve the ticket before Tech can complete or assign it.", 409);
+  }
+  if (request.intake?.forInput) throw new AppError("Send this ticket back to Product for approval before completing or assigning it.", 409);
+  if (request.intake?.category === "query") throw new AppError("Answer the query or change its ticket type.", 409);
+  if (request.intake?.queue === "product" && request.status !== "forwarded") {
+    throw new AppError("This ticket needs to reach the Tech queue before it can be completed or assigned.", 409);
+  }
+}
+
 const STAGE_MESSAGES: Record<TechRequestStatus, string> = {
   new: "This ticket is still in its first queue.",
   forwarded: "This ticket is already with Tech. Add a comment instead.",
   assigned: "This request is already assigned to a developer. Add a comment instead.",
   declined: "This request was declined. Add a comment instead.",
   answered: "This query has already been answered.",
-  closed: "This query is closed.",
+  closed: "This ticket is closed.",
 };
 /** A request locked for a change, in one of the given stages. With `requesterId`, only that person's own request. */
 async function openTechRequest(tx: Tx, id: string, stages: TechRequestStatus[], requesterId?: string) {
@@ -751,15 +763,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
       }
       case "assignTechRequest": {
         const request = await openTechRequest(tx, action.id, ["new", "forwarded"]);
-        requireQueueAccess(actor, request);
-        if (request.approvalDepartmentId && !request.departmentApprovedAt) {
-          throw new AppError("The department that owns this tool must approve the ticket before assignment.", 409);
-        }
-        if (request.intake?.forInput) throw new AppError("Send this ticket back to Product for approval before assigning work.", 409);
-        if (request.intake?.category === "query") throw new AppError("Answer the query or change its ticket type.", 409);
-        if (request.intake?.queue === "product" && request.status !== "forwarded") {
-          throw new AppError("This ticket needs to reach the Tech queue before assignment.", 409);
-        }
+        requireTechWorkReady(actor, request);
         const ticket = action.type === "task";
         // The request's details become the work's description. The link back shows who asked and for which team.
         const item = await insertItem(tx, actor, {
@@ -771,6 +775,14 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         await tx.update(techRequests).set({ status: "assigned", itemId: item.id, reviewedById: actor.id, reviewedAt: now, reviewNote: action.note?.trim() || null, updatedAt: now }).where(eq(techRequests.id, request.id));
         await audit(tx, actor, request.id, "tech_request.assigned", { itemId: item.id, type: item.type, assigneeId: item.assigneeId, skippedReview: !request.intake && request.status === "new" }, action.note);
         await tell({ kind: "request.assigned", requestId: request.id, note: action.note?.trim() || undefined });
+        break;
+      }
+      case "completeTechRequest": {
+        const request = await openTechRequest(tx, action.id, ["new", "forwarded"]);
+        requireTechWorkReady(actor, request);
+        await tx.update(techRequests).set({ status: "closed", updatedAt: new Date() }).where(eq(techRequests.id, request.id));
+        await audit(tx, actor, request.id, "tech_request.completed", {});
+        await tell({ kind: "request.done", requestId: request.id });
         break;
       }
       case "declineTechRequest": {
@@ -800,6 +812,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         const [request] = await tx.select().from(techRequests).where(eq(techRequests.id, action.id)).for("update");
         if (!request) throw new AppError("This request was not found.", 404);
         if (request.status === "declined") throw new AppError("This request was declined. Add a comment instead.", 409);
+        if (request.status === "closed") throw new AppError("This ticket is closed. Add a comment instead.", 409);
         if (request.intake) {
           requireQueueAccess(actor, request);
           if (request.intake.queue !== "product" || request.intake.category !== "request" || !request.productApprovedAt || request.status !== "new") {

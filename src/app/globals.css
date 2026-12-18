@@ -898,7 +898,7 @@ a.attachment-name:hover { text-decoration:underline; text-underline-offset:2px; 
 .request-note svg,.request-review svg { flex-shrink:0; margin-top:2px; }
 .request-declined .request-review { background:color-mix(in oklab, var(--destructive) 8%, var(--card)); color:var(--foreground); }
 .request-review strong { font-weight:600; }
-.request-card-actions { display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:auto; padding-top:4px; }
+.request-card-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; margin-top:auto; padding-top:4px; }
 .request-context { display:flex; flex-direction:column; gap:8px; padding:12px; border-radius:8px; background:var(--muted); font-size:13px; line-height:1.5; }
 .request-context strong { display:block; font-size:11.5px; font-weight:600; color:var(--muted-foreground); margin-bottom:2px; }
 .request-card .request-title-link { justify-content:flex-start; gap:8px; height:auto; padding:2px 0; white-space:normal; text-align:left; font-size:14.5px; font-weight:600; }
