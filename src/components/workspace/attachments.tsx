@@ -84,8 +84,11 @@ export async function uploadFiles(target: AttachmentTarget, files: File[], onEac
   for (const file of files) {
     const problem = attachmentProblem(file);
     if (problem) { toast.error(problem); continue; }
-    try { onEach?.(await sendFile(target, file, fraction => onProgress?.(file, fraction))); attached++; }
-    catch (error) { toast.error(error instanceof Error ? error.message : `Could not attach ${file.name}.`); }
+    try {
+      const list = await sendFile(target, file, fraction => onProgress?.(file, fraction));
+      attached++;
+      onEach?.(list);
+    } catch (error) { toast.error(error instanceof Error ? error.message : `Could not attach ${file.name}.`); }
   }
   return attached;
 }
