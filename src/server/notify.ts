@@ -64,9 +64,9 @@ function appUrl(path: string) {
 }
 
 /** A short, plain email: a heading, a sentence or two, a few facts, an optional quote, and one button. */
-export function compose(input: { workspace?: string; footer?: string; subject: string; heading: string; intro: string | string[]; facts?: [string, string][]; quote?: string; quoteLabel?: string; button: { label: string; path: string } }) {
+export function compose(input: { workspace?: string; footer?: string; subject: string; heading: string; intro?: string | string[]; facts?: [string, string][]; quote?: string; quoteLabel?: string; button: { label: string; path: string } }) {
   const url = appUrl(input.button.path);
-  const paragraphs = typeof input.intro === "string" ? [input.intro] : input.intro;
+  const paragraphs = typeof input.intro === "string" ? [input.intro] : input.intro ?? [];
   const facts = (input.facts ?? []).filter(([, value]) => value);
   const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1f2430">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;border:1px solid #e3e6eb">
@@ -79,7 +79,7 @@ ${input.quote ? `<tr><td style="padding:14px 28px 0">${input.quoteLabel ? `<div 
 </table>
 <p style="max-width:560px;margin:14px auto 0;font-size:12px;color:#8a8f98;line-height:1.5">${escape(input.footer ?? "You get this because you work with requests in the UG Helpdesk. Turn these emails off on My account.")}</p>
 </body></html>`;
-  const text = [input.heading, "", paragraphs.join("\n\n"), ...facts.map(([label, value]) => `${label}: ${value}`), ...(input.quote ? ["", `${input.quoteLabel ?? ""}`.trim(), input.quote] : []), "", `${input.button.label}: ${url}`].join("\n");
+  const text = [input.heading, "", ...(paragraphs.length ? [paragraphs.join("\n\n")] : []), ...facts.map(([label, value]) => `${label}: ${value}`), ...(input.quote ? ["", `${input.quoteLabel ?? ""}`.trim(), input.quote] : []), "", `${input.button.label}: ${url}`].join("\n");
   return { subject: input.subject, html, text };
 }
 
@@ -159,8 +159,8 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
       if (request.intake?.forInput || request.intake?.fromProduct) {
         letters.push({ to: await person(tx, request.queueOwnerId), mail: compose({
           subject: tag + " From Product: " + request.title,
-          heading: request.intake.forInput ? "Product needs your input" : "Product assigned you a ticket",
-          intro: actor.name + " sent you this ticket.", facts, quote: event.note || request.description,
+          heading: request.intake.forInput ? `${actor.name} needs your input` : `${actor.name} assigned you a ticket`,
+          facts, quote: event.note || request.description,
           button: { label: "Open ticket", ...link },
         }) });
         break;
