@@ -28,7 +28,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { activeDepartments, requesterCategories, categoryLabel, displayDate, displayDateTime, findDepartment, findMember, firstName, OPEN_STAGES, priorities, REQUEST_PARAM, requestCategories, requestPermissions, requestStage, requestWork, roleNames, routeFor, stageLabels, today, type MutationFn, type RequestActionKind, type RequestStage, type TechRequestInput, type WorkClassification } from './lib';
 import { ClassificationFields, EstimateField, FormChoice, FormFooter } from './forms';
-import { AttachmentPanel, FilePicker, uploadFiles, useMessageFiles } from './attachments';
+import { AttachmentDownloads, AttachmentPanel, FilePicker, uploadFiles, useMessageFiles } from './attachments';
 import { PlanSection, PlanView } from './plan';
 import { plural } from './timeline';
 import { TicketDownload } from './ticket-download';
@@ -822,9 +822,7 @@ function RequestConversation({ data, request, mutate, busy }: { data: DashboardD
             <p className="comment-meta"><strong>{comment.authorId === me.id ? 'You' : comment.authorName}</strong><span>{comment.authorRole === 'requester' ? findDepartment(data, request.departmentId)?.name ?? 'Other team' : roleNames[comment.authorRole]}</span><time dateTime={comment.createdAt}>{when(data, comment.createdAt)}</time>
               {comment.internal && <Badge variant="outline" className="internal-tag"><Lock aria-hidden="true" />Tech team only</Badge>}</p>
             <p className="comment-text"><LinkedText text={comment.body} /></p>
-            {!!comment.files?.length && <ul className="attachment-list">{comment.files.map(file => <li key={file.id}>
-              <Button variant="outline" size="sm" asChild><a href={`/api/attachments?id=${file.id}`}><Paperclip data-icon="inline-start" />{file.name}</a></Button>
-            </li>)}</ul>}
+            {!!comment.files?.length && <AttachmentDownloads files={comment.files} />}
             {canRemove(comment) && (removing === comment.id
               ? <span className="confirm-inline"><span>Remove this message?</span><Button size="sm" variant="destructive" disabled={busy} onClick={async () => { if (await mutate({ action: 'deleteRequestComment', id: comment.id }, 'Message removed')) setRemoving(null); }}>Remove</Button><Button size="sm" variant="ghost" onClick={() => setRemoving(null)}>Keep</Button></span>
               : <Button variant="link" size="sm" className="comment-remove" onClick={() => setRemoving(comment.id)}><Trash2 data-icon="inline-start" />Remove</Button>)}
@@ -853,8 +851,8 @@ function RequestConversation({ data, request, mutate, busy }: { data: DashboardD
       <AlertDescription>Reply below with the details the team asked for.</AlertDescription></Alert>}
     {approval && (showReview || can.internalComments) && <Alert>
       <Paperclip /><AlertTitle>{showReview ? 'Review the shared files' : `File approval · ${approval.state === 'waiting' ? 'Waiting' : approval.state === 'approved' ? 'Approved' : 'Changes requested'}`}</AlertTitle>
-      <AlertDescription>
-        {sharedFiles?.map(file => <a className="underline" key={file.id} href={`/api/attachments?id=${file.id}`}>{file.name}</a>)}
+      <AlertDescription className="flex min-w-0 flex-col gap-2">
+        {!!sharedFiles?.length && <AttachmentDownloads files={sharedFiles} />}
         {showReview && <div className="comment-form-actions">
           <Button size="sm" disabled={busy || files.uploading} onClick={() => void mutate({ action: 'addRequestComment', requestId: request.id, body: '', review: { messageId: approval.messageId, approved: true } }, 'Files approved', { optimistic: false })}>Approve</Button>
           <Button size="sm" variant="outline" disabled={busy || files.uploading} onClick={() => {
@@ -1268,7 +1266,9 @@ function ProductTicketForm({ data, busy, mutate, onClose, onFilesChanged, onOpen
         </FieldGroup>
         {links.length > 0 && <FormField>Linked ticket (optional)<FormSelect name="linkedId" defaultValue=""><option value="">None</option>{links.map(r => <option key={r.id} value={r.id}>{r.key} · {r.title}</option>)}</FormSelect></FormField>}
         <FormField>What Tech should do<Textarea name="description" required minLength={10} maxLength={20000} rows={4} placeholder="Describe the work, expected result and any links to the plan." /></FormField>
-        {data.mode === 'live' && <FormField>Attachments (optional)<FilePicker files={files} onChange={setFiles} disabled={busy || uploading} /></FormField>}
+        {data.mode === 'live' && <FormField>Attachments <span className="optional">optional</span>
+          <FilePicker files={files} onChange={setFiles} disabled={busy || uploading} />
+        </FormField>}
       </FieldGroup>
       <FormFooter busy={busy || uploading} disabled={!lead} onClose={onClose} label={uploading ? 'Uploading files…' : 'Raise ticket'} />
     </form>
@@ -1514,7 +1514,7 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
                 <Textarea name="description" required minLength={10} maxLength={20000} rows={4} value={description} onChange={event => setDescription(event.target.value)} placeholder={prompt.placeholder} />
               </FormField>}
               {validation.error && title.trim().length >= 3 && <p className="field-help">{validation.error}</p>}
-              <FormField><span className="inline-flex items-center gap-1"><Paperclip size={15} aria-hidden="true" />Attachment</span> <span className="optional">optional</span>
+              <FormField>Attachments <span className="optional">optional</span>
                 {live ? <FilePicker files={files} onChange={setFiles} disabled={busy || uploading} /> : <span className="field-help">Attachments are available in the live workspace.</span>}
                 {selected?.category === 'complaint' && <span className="field-help">A screenshot or short screen recording helps Tech fix it faster.</span>}
               </FormField>

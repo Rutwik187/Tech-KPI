@@ -112,3 +112,71 @@ test('files upload straight to storage, show clean previews, and can be removed'
     await lead?.dispose();
   }
 });
+
+test('a reply keeps long attachment names within the drawer and downloads the original file', async ({ page }) => {
+  let admin: SessionFixture | undefined, requester: SessionFixture | undefined;
+  let requestId: string | undefined;
+  try {
+    admin = await createSession('admin', 'Attachment layout admin');
+    requester = await createSession('requester', 'Attachment layout requester');
+    await page.context().addCookies([admin.cookie]);
+    const data = await (await page.request.get('/api/data')).json() as DashboardData;
+    const department = data.departments.find(team => !team.isArchived)!;
+    const member = await page.request.post('/api/data', { headers: { origin: baseURL }, data: {
+      action: 'updateMember', id: requester.userId, patch: { departmentId: department.id, isTeamLead: true },
+    } });
+    expect(member.ok()).toBe(true);
+    await page.context().addCookies([requester.cookie]);
+    const title = `Attachment layout ${randomUUID().slice(0, 8)}`;
+    const id = randomUUID();
+    const created = await page.request.post('/api/data', { headers: { origin: baseURL }, data: {
+      action: 'createTechRequest', id, subtype: 'q_other', title, description: 'Check the attached design in the conversation.',
+      priority: 'low', neededBy: null, departmentId: department.id,
+    } });
+    expect(created.ok()).toBe(true);
+    requestId = id;
+    const ticket = ((await created.json()) as DashboardData).techRequests.find(row => row.id === id)!;
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/requests?request=${ticket.key}`);
+    const drawer = page.locator('.drawer');
+    await expect(drawer.getByRole('heading', { name: title })).toBeVisible();
+    const panel = drawer.getByRole('region', { name: 'Files', exact: true });
+    await expect(panel.getByRole('button', { name: 'Attach files', exact: true })).toHaveCount(1);
+    await expect(panel.getByRole('button', { name: 'Attach files', exact: true })).toHaveAccessibleDescription(/any file format/i);
+
+    const composer = drawer.locator('.comment-form');
+    await composer.getByRole('textbox', { name: 'Write a message' }).fill('Here is the design.');
+    const fileName = `Helpdesk-${'request-attachment-layout-'.repeat(5)}.html`;
+    const chooser = page.waitForEvent('filechooser');
+    await composer.getByRole('button', { name: 'Attach files', exact: true }).click();
+    await (await chooser).setFiles({ name: fileName, mimeType: 'text/html', buffer: Buffer.from('<h1>Helpdesk layout</h1>') });
+    const pending = composer.getByRole('list', { name: 'Files ready to attach' });
+    await expect(pending.getByRole('button', { name: `Remove ${fileName}` })).toBeVisible();
+    await expect(pending.getByText('.html', { exact: true })).toBeVisible();
+    await composer.getByRole('button', { name: 'Send reply' }).click();
+    await expect(pending).toHaveCount(0);
+
+    const list = drawer.getByRole('list', { name: 'Attached files', exact: true });
+    const link = list.getByRole('link', { name: `Download ${fileName}` });
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(link).toBeVisible();
+      const row = (await link.boundingBox())!;
+      const container = (await list.boundingBox())!;
+      expect(row.x + row.width).toBeLessThanOrEqual(container.x + container.width);
+      const extension = (await link.getByText('.html', { exact: true }).boundingBox())!;
+      expect(extension.x + extension.width).toBeLessThanOrEqual(row.x + row.width);
+    }
+    const downloading = page.waitForEvent('download');
+    await link.click();
+    expect((await downloading).suggestedFilename()).toBe(fileName);
+  } finally {
+    if (requestId && requester) {
+      await page.context().addCookies([requester.cookie]);
+      await page.request.post('/api/data', { headers: { origin: baseURL }, data: { action: 'withdrawTechRequest', id: requestId } });
+    }
+    await requester?.dispose();
+    await admin?.dispose();
+  }
+});

@@ -34,6 +34,6 @@ describe('request attachment upload', () => {
       { requestId, step: 'finish', attachmentId, name: file.name },
     ]);
     expect(put).toHaveBeenCalledExactlyOnceWith(file);
-    if (updateList) expect(onEach).toHaveBeenCalledExactlyOnceWith(attachments);
+    if (updateList) expect(onEach).toHaveBeenCalledExactlyOnceWith(attachments, file);
   });
 });

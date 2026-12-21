@@ -645,16 +645,18 @@
 .linked-item:hover { background:var(--row-hover); }
 .linked-item-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
 .linked-item>svg { color:var(--muted-foreground); }
-.attachments-section .detail-section-heading { min-height:32px; }
+.attachments-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
+.attachments-heading .detail-section-heading { margin-bottom:0; }
+.attachments-heading.has-drop-zone { flex-direction:column; align-items:stretch; }
 .attachment-help { font-size:12.5px; color:var(--muted-foreground); }
 .attachment-help+.attachment-help,.attachment-list+.attachment-help { margin-top:8px; }
 /* Files on a ticket, a bug, or a request. Drop files anywhere on the panel; it highlights while a file is over it. */
 .attachments-section { border-radius:10px; transition:background-color .15s, box-shadow .15s; }
-.attachments-section.is-dragging,.file-picker.is-dragging .attachment-drop { background:color-mix(in oklab, var(--primary) 7%, transparent); box-shadow:0 0 0 2px color-mix(in oklab, var(--primary) 45%, transparent); }
-.attachment-list { display:flex; flex-direction:column; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.attachments-section.is-dragging,.file-picker.is-dragging { background:color-mix(in oklab, var(--primary) 7%, transparent); box-shadow:0 0 0 2px color-mix(in oklab, var(--primary) 45%, transparent); }
+.attachment-list { display:flex; flex-direction:column; min-width:0; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
 .attachment-list+.attachment-list { margin-top:8px; }
 .attachment-item { display:flex; align-items:center; gap:10px; min-width:0; padding:8px 8px 8px 10px; }
-.attachment-item+.attachment-item { border-top:1px solid var(--border); }
+.attachment-list>li+li { border-top:1px solid var(--border); }
 .attachment-item.is-uploading { color:var(--muted-foreground); }
 .attachment-icon,.attachment-thumb { display:grid; place-items:center; width:36px; height:36px; flex-shrink:0; border-radius:7px; background:var(--muted); color:var(--muted-foreground); overflow:hidden; }
 .attachment-icon svg { width:17px; height:17px; }
@@ -694,17 +696,30 @@ button.attachment-name:hover { color:var(--primary); text-decoration:underline; 
 .file-viewer-nav.is-next { right:12px; }
 @media (max-width:640px) { .file-viewer { width:100vw; height:100dvh; border-radius:0; } .file-viewer-nav { top:auto; bottom:12px; transform:none; } }
 .attachment-text { display:flex; flex-direction:column; flex:1; min-width:0; }
-.attachment-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:550; color:var(--foreground); }
+.attachment-name { min-width:0; font-size:13px; font-weight:550; color:var(--foreground); }
+.attachment-filename { display:flex; min-width:0; white-space:nowrap; }
+.attachment-filename-stem { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.attachment-filename>span+span { flex-shrink:0; }
 a.attachment-name:hover { text-decoration:underline; text-underline-offset:2px; }
 .attachment-meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; color:var(--muted-foreground); }
 .attachment-actions { display:flex; align-items:center; gap:2px; flex-shrink:0; }
-.attachment-drop { display:flex; align-items:center; gap:12px; width:100%; padding:14px; border:1.5px dashed color-mix(in oklab, var(--muted-foreground) 35%, transparent); border-radius:10px; text-align:left; color:var(--muted-foreground); transition:border-color .15s, background-color .15s; }
+.attachment-downloads { background:var(--background); }
+.comment-body>.attachment-downloads { margin-top:8px; }
+.attachment-download { gap:8px; padding:6px 8px; text-decoration:none; }
+.attachment-download:hover { background:var(--row-hover); }
+.attachment-download:hover .attachment-name { text-decoration:underline; text-underline-offset:2px; }
+.attachment-download:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
+.attachment-download .attachment-icon { width:30px; height:30px; }
+.attachment-download .attachment-name { flex:1; min-width:0; }
+.attachment-download-icon { width:15px; height:15px; flex-shrink:0; color:var(--muted-foreground); }
+.attachment-drop { display:flex; align-items:center; justify-content:flex-start; gap:12px; width:100%; height:auto; padding:12px; border:1.5px dashed color-mix(in oklab, var(--muted-foreground) 35%, transparent); border-radius:10px; text-align:left; white-space:normal; color:var(--muted-foreground); transition:border-color .15s, background-color .15s; }
 .attachment-drop:hover:not(:disabled) { border-color:var(--primary); background:color-mix(in oklab, var(--primary) 4%, transparent); }
 .attachment-drop:disabled { opacity:.6; cursor:not-allowed; }
 .attachment-drop>svg { width:20px; height:20px; flex-shrink:0; }
 .attachment-drop span { display:flex; flex-direction:column; gap:2px; font-size:12px; line-height:1.45; }
 .attachment-drop strong { font-size:12.5px; font-weight:550; color:var(--foreground); }
-.file-picker { display:flex; flex-direction:column; gap:8px; }
+.file-picker { display:flex; flex-direction:column; gap:8px; min-width:0; border-radius:10px; }
+.attachment-picker-controls { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; min-width:0; }
 .request-files-note { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin:-8px 0 14px; font-size:12.5px; color:var(--muted-foreground); }
 .request-files-note .h-8,.request-files-note [data-slot="button"] { height:auto; padding:0; }
 .activity-section { padding-top:18px; margin-top:6px; border-top:1px solid var(--border); }
