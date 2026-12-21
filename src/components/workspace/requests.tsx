@@ -722,8 +722,7 @@ export function RequestDrawer({ data, request, mutate, busy, onClose, onAct, onE
       {request.itemId && <section className="drawer-section"><h3 className="detail-section-heading">Work</h3><WorkLine data={data} request={request} onOpenItem={onOpenItem} /></section>}
       <section className="drawer-section detail-description"><h3 className="detail-section-heading">Details</h3><p className="request-description"><LinkedText text={request.description} /></p><FiledTicketFields request={request} /></section>
       <PlanSection data={data} request={request} mutate={mutate} busy={busy} onAskForChanges={() => { const box = document.getElementById(`reply-${request.id}`); box?.scrollIntoView({ behavior: 'smooth', block: 'center' }); box?.focus({ preventScroll: true }); }} />
-      <AttachmentPanel data={data} target={{ requestId: request.id }} title="Files" onChange={onFilesChanged}
-        empty={me.role === 'requester' ? 'Screenshots, documents, or a short screen recording help the tech team. Up to 10 MB each.' : 'Add designs, specs, or screenshots. Up to 10 MB each.'} />
+      <AttachmentPanel data={data} target={{ requestId: request.id }} title="Files" onChange={onFilesChanged} />
       <RequestConversation data={data} request={request} mutate={mutate} busy={busy} />
     </div>
     <div className="drawer-footer"><span>Updated {displayDateTime(request.updatedAt)}</span>{lead && !request.intake && request.status === 'new' && !data.noProjectManager && <span>A project manager has not forwarded it yet. You can still assign it.</span>}</div>

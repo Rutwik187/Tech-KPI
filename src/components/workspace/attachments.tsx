@@ -5,7 +5,7 @@ import clsx from 'clsx';
 import { toast } from 'sonner';
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Eye, File as FileIcon, FileImage, FileSpreadsheet, FileText, FileVideo, LoaderCircle, Paperclip, Presentation, Trash2, Upload, X } from 'lucide-react';
 import type { Attachment, DashboardData } from '@/lib/types';
-import { ATTACHMENT_ACCEPT, attachmentProblem, attachmentType, fileSize, previewKind, type AttachmentKind } from '@/lib/attachments';
+import { attachmentProblem, fileSize, previewKind, storedAttachmentType, type AttachmentKind } from '@/lib/attachments';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { displayDateTime } from './lib';
@@ -14,12 +14,12 @@ import { displayDateTime } from './lib';
 export type AttachmentTarget = { itemId: string } | { requestId: string };
 
 const kindIcons: Record<AttachmentKind, ReactNode> = {
+  file: <FileIcon aria-hidden="true" />,
   image: <FileImage aria-hidden="true" />, pdf: <FileText aria-hidden="true" />, video: <FileVideo aria-hidden="true" />,
   document: <FileText aria-hidden="true" />, sheet: <FileSpreadsheet aria-hidden="true" />, slides: <Presentation aria-hidden="true" />, text: <FileText aria-hidden="true" />,
 };
 function iconFor(name: string, mimeType: string) {
-  const kind = attachmentType(name, mimeType)?.kind;
-  return kind ? kindIcons[kind] : <FileIcon aria-hidden="true" />;
+  return kindIcons[storedAttachmentType(name, mimeType).kind];
 }
 
 /** The reason a failed call gives. The hosting answers in plain text when a body is too large, so that case is named here. */
@@ -104,13 +104,13 @@ function filesFrom(list: FileList | null | undefined, pasted = false): File[] {
   return files.map(file => /^image\.(png|jpe?g|gif|webp)$/i.test(file.name) ? new File([file], `Screenshot ${stamp}.${file.name.split('.').pop()}`, { type: file.type }) : file);
 }
 
-type PanelProps = { data: DashboardData; target: AttachmentTarget; canUpload?: boolean; title?: string; empty?: string; onChange?: () => void };
+type PanelProps = { data: DashboardData; target: AttachmentTarget; canUpload?: boolean; title?: string; onChange?: () => void };
 
 /**
  * The files on a ticket, a bug, or a request. Drop files on the panel, paste a screenshot into it, or choose files.
  * Each file opens or downloads through a link that expires after a few minutes, so the list refreshes while it is open.
  */
-export function AttachmentPanel({ data, target, canUpload = true, title = 'Attachments', empty = 'Add a screenshot, document, or short video. Up to 10 MB each.', onChange }: PanelProps) {
+export function AttachmentPanel({ data, target, canUpload = true, title = 'Attachments', onChange }: PanelProps) {
   const inputId = useId();
   const input = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<Attachment[]>([]);
@@ -170,9 +170,9 @@ export function AttachmentPanel({ data, target, canUpload = true, title = 'Attac
   return <section className={clsx('drawer-section attachments-section', dragging && 'is-dragging')} aria-label={title} {...dropProps}>
     <div className="detail-section-heading">{title}{files.length > 0 && <span>{files.length}</span>}{live && canUpload && <>
       <Button variant="outline" size="sm" type="button" disabled={busy} onClick={() => input.current?.click()}>{busy ? <LoaderCircle data-icon="inline-start" className="spin" /> : <Paperclip data-icon="inline-start" />}{busy ? 'Uploading…' : 'Attach files'}</Button>
-      <input ref={input} id={inputId} aria-label="Choose files to attach" className="sr-only" type="file" multiple accept={ATTACHMENT_ACCEPT.input} disabled={busy} onChange={e => { void add(filesFrom(e.target.files)); e.target.value = ''; }} />
+      <input ref={input} id={inputId} aria-label="Choose files to attach" className="sr-only" type="file" multiple disabled={busy} onChange={e => { void add(filesFrom(e.target.files)); e.target.value = ''; }} />
     </>}</div>
-    {!live ? <p className="attachment-help">Attach screenshots, documents, and short videos in your live workspace.</p>
+    {!live ? <p className="attachment-help">Attach files in your live workspace.</p>
       : error ? <p className="attachment-help field-error" role="alert">{error}</p>
       : <>
         {files.length > 0 && <ul className="attachment-list">{files.map(file => {
@@ -208,7 +208,7 @@ export function AttachmentPanel({ data, target, canUpload = true, title = 'Attac
             <span className="attachment-meta">{row.progress >= 1 ? 'Finishing…' : `Uploading… ${Math.round(row.progress * 100)}%`}</span></span>
         </li>)}</ul>}
         {loaded && files.length === 0 && !busy && (canUpload
-          ? <button type="button" className="attachment-drop" onClick={() => input.current?.click()}><Upload aria-hidden="true" /><span><strong>Drop files here, paste a screenshot, or choose files.</strong>{empty}</span></button>
+          ? <button type="button" className="attachment-drop" onClick={() => input.current?.click()}><Upload aria-hidden="true" /><span><strong>Drop files here, paste a screenshot, or choose files.</strong>Any file format. Up to 10 MB each.</span></button>
           : <p className="attachment-help">No files yet.</p>)}
         {!loaded && <p className="attachment-help">Loading files…</p>}
         {canUpload && files.length > 0 && <p className="attachment-help">Drop more files here, or paste a screenshot. Up to 10 MB each.</p>}
@@ -281,9 +281,9 @@ export function FilePicker({ files, onChange, disabled, children }: {
     {children ? <Button type="button" size="sm" variant="outline" disabled={disabled || files.length >= 10} onClick={() => input.current?.click()}>
       <Paperclip data-icon="inline-start" />Attach
     </Button> : <button type="button" className="attachment-drop" disabled={disabled || files.length >= 10} onClick={() => input.current?.click()}>
-      <Upload aria-hidden="true" /><span><strong>Drop files here, paste a screenshot, or choose files.</strong>Screenshots, documents, sheets, or a short screen recording. Up to 10 files, 10 MB each.</span>
+      <Upload aria-hidden="true" /><span><strong>Drop files here, paste a screenshot, or choose files.</strong>Any file format. Up to 10 files, 10 MB each.</span>
     </button>}
-    <input ref={input} aria-label="Choose files to attach" className="sr-only" type="file" multiple accept={ATTACHMENT_ACCEPT.input} disabled={disabled} onChange={e => { add(filesFrom(e.target.files)); e.target.value = ''; }} />
+    <input ref={input} aria-label="Choose files to attach" className="sr-only" type="file" multiple disabled={disabled} onChange={e => { add(filesFrom(e.target.files)); e.target.value = ''; }} />
     {files.length > 0 && <ul className="attachment-list">{files.map((file, index) => <li key={`${file.name}-${index}`} className="attachment-item">
       {thumbs[index]
         // eslint-disable-next-line @next/next/no-img-element
