@@ -133,7 +133,7 @@ function RequestProgress({ data, request }: { data: DashboardData; request: Tech
       : stage === 'answered' ? 'Read the answer and let the queue owner know if it helped.'
       : stage === 'closed' ? 'The query is closed.'
       : stage === 'with_pm' && request.intake.fromProduct ? 'Update the details and send the ticket back to Tech.'
-      : stage === 'with_lead' && request.intake.forInput ? 'The Tech lead will review the question and reply or send it back to Product.'
+      : stage === 'with_lead' && request.intake.forInput ? 'The Tech lead will reply, send it back to Product, or assign it to a developer.'
       : stage === 'with_pm' && category === 'request' ? (productStage === 'Approval' ? 'The Product manager reviews this with the CEO.'
         : productStage === 'Ideation' ? 'The Product manager is preparing a plan.' : request.sharedPlan?.confirmedAt ? 'The Product manager can now hand the confirmed plan to Tech.' : 'Review the plan before Product sends it to Tech.')
       : stage === 'with_pm' && category === 'query' ? 'The Product manager will reply here.'
@@ -538,7 +538,10 @@ function TechQueue({ data, onOpen, onAct, onOpenItem, mutate, busy }: InboxProps
 
   const actions = (request: TechRequest) => {
     const can = requestPermissions(data, request);
-    if (request.intake?.forInput && can.sendBack) return <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('sendBack', request)}>Send back</Button>;
+    if (request.intake?.forInput && can.sendBack) return <>
+      <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('sendBack', request)}>Send back</Button>
+      {can.assign && <Button size="sm" disabled={busy} onClick={() => onAct('assign', request)}><Check data-icon="inline-start" />Assign</Button>}
+    </>;
     if (!can.decline && !can.forward && !can.assign) return undefined;
     return <>
       {can.decline && <Button variant="outline" size="sm" disabled={busy} onClick={() => onAct('decline', request)}><X data-icon="inline-start" />Decline</Button>}
@@ -1115,7 +1118,7 @@ function ForwardRequestForm({ data, request, mutate, busy, onClose }: { data: Da
       <FieldGroup className="modal-form-body">
         <RequestContext data={data} request={request} />
         <FormField>How urgent is it?<FormChoice name="priority" defaultValue={request.priority} options={PRIORITY_OPTIONS} /><span className="field-help">Tech uses this priority to schedule the work.</span></FormField>
-        {forInput ? <FormField>What do you need from Tech?<Textarea name="note" required minLength={3} maxLength={5000} rows={3} /><span className="field-help">This note stays internal. Tech can reply or send the ticket back. Required approvals still apply.</span></FormField> :
+        {forInput ? <FormField>What do you need from Tech?<Textarea name="note" required minLength={3} maxLength={5000} rows={3} /><span className="field-help">This note stays internal. Tech can reply, send the ticket back, or assign it to a developer.</span></FormField> :
         <FormField>Note for the tech lead <span className="optional">optional</span><Textarea name="note" rows={3} maxLength={5000} placeholder="For example, what you agreed with the team, who to ask, or what matters most." /><span className="field-help">Only the tech team sees this note.</span></FormField>}
         {data.mode === 'live' && <FilePicker files={files.files} onChange={files.setFiles} disabled={busy || files.uploading} />}
       </FieldGroup>

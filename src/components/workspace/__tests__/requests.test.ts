@@ -337,7 +337,7 @@ describe('Product tickets for the Tech lead', () => {
     expect(requestPermissions(viewAs(returned, manager.id), returned.techRequests[0]).forward).toBe(true);
   });
 
-  it('keeps review notes private and preserves approval requirements when requesting input', () => {
+  it('keeps review notes private and lets the tech lead assign or return a ticket sent for input', () => {
     let data = demo();
     const manager = data.members.find(m => m.role === 'project_manager')!;
     const lead = data.members.find(m => m.role === 'tech_lead')!;
@@ -348,7 +348,7 @@ describe('Product tickets for the Tech lead', () => {
     const send = { action: 'forwardTechRequest', id: ticket.id, forInput: true } as const;
     expect(() => mutateDemo(data, send, manager)).toThrow('reason');
     data = mutateDemo(data, { ...send, note: 'Private feasibility check' }, manager);
-    expect(requestPermissions(viewAs(data, lead.id), data.techRequests[0])).toMatchObject({ assign: false, sendBack: true });
+    expect(requestPermissions(viewAs(data, lead.id), data.techRequests[0])).toMatchObject({ assign: true, sendBack: true });
     expect(JSON.stringify(viewAs(data, requester.id))).not.toContain('Private feasibility check');
     data = mutateDemo(data, { action: 'returnTechRequest', id: ticket.id, reason: 'Feasible' }, lead);
     expect(requestPermissions(viewAs(data, manager.id), data.techRequests[0])).toMatchObject({ approve: true, forward: false });

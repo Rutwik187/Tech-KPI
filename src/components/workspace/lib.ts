@@ -189,7 +189,7 @@ export function requestPermissions(data: DashboardData, request: TechRequest) {
       answer: review && query,
       respond: requester && request.status === 'answered',
       forward: owner && fresh && !withTech && !query && !request.intake.forProductInput && (!productRequest || !!request.productApprovedAt && !!request.sharedPlan?.confirmedAt),
-      assign: review && withTech && !query && !approvalDepartment && !request.intake.forInput, sendBack: owner && request.status === 'forwarded',
+      assign: review && withTech && !query && !approvalDepartment, sendBack: owner && request.status === 'forwarded',
       plan: owner && fresh && productRequest && !!request.productApprovedAt,
       confirmPlan: requester && fresh && !!request.sharedPlan && !request.sharedPlan.confirmedAt,
       change: requester && fresh && !request.productApprovedAt && !request.departmentApprovedAt && request.teamApprovalStatus !== 'approved',

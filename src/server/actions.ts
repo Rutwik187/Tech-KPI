@@ -361,7 +361,6 @@ function requireTechWorkReady(actor: Member, request: typeof techRequests.$infer
   if (request.approvalDepartmentId && !request.departmentApprovedAt) {
     throw new AppError("The department that owns this tool must approve the ticket before Tech can complete or assign it.", 409);
   }
-  if (request.intake?.forInput) throw new AppError("Send this ticket back to Product for approval before completing or assigning it.", 409);
   if (request.intake?.category === "query") throw new AppError("Answer the query or change its ticket type.", 409);
   if (request.intake?.queue === "product" && request.status !== "forwarded") {
     throw new AppError("This ticket needs to reach the Tech queue before it can be completed or assigned.", 409);
