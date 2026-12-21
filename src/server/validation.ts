@@ -62,7 +62,10 @@ const requestFields = {
   estimateHours: z.number().gt(0, "Estimate the hours this work needs.").max(80).multipleOf(0.01), dueDate: date.nullable().optional(),
 };
 export const settingsSchema = z.object({
-  helpdeskTools: z.array(z.object({ id: uuid, name: shortText.max(120), owningDepartmentId: uuid.nullable() }).strict()).max(100)
+  helpdeskTools: z.array(z.object({ id: uuid, name: shortText.max(120), owningDepartmentId: uuid.nullable(),
+    accessLevels: z.array(z.string().trim().min(1).max(60)).max(15)
+      .refine(levels => new Set(levels.map(level => level.toLowerCase())).size === levels.length, 'Access levels must be unique.').optional(),
+  }).strict()).max(100)
     .refine((tools) => new Set(tools.map((tool) => tool.id)).size === tools.length, "Each tool needs a unique ID.").optional(),
   ticketTypes: z.array(ticketType).min(1).max(50).refine((types) => new Set(types.map((type) => type.key)).size === types.length, "Each ticket type needs a unique key.").optional(),
   requestDomains: z.array(domain).max(20).refine((list) => new Set(list).size === list.length, "Enter each domain once."),

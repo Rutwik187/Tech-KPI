@@ -32,7 +32,12 @@ export function SettingsPage({ data, mutate, busy, onHoliday }: { data: Dashboar
       : settings.bandBelowTarget >= settings.bandOnTarget ? 'The on target score must be higher than the below target score.' : '';
     setValidationError(error);
     if (error) return;
-    await mutate({ action: 'saveSettings', settings }, 'Settings saved');
+    const helpdeskTools = settings.helpdeskTools?.map(tool => {
+      if (!tool.accessLevels) return tool;
+      const levels = tool.accessLevels.map(level => level.trim()).filter(Boolean);
+      return { ...tool, accessLevels: levels.length ? levels : undefined };
+    });
+    await mutate({ action: 'saveSettings', settings: { ...settings, helpdeskTools } }, 'Settings saved');
   }
   function numberField(label: string, key: keyof Settings, help?: string, max?: number) {
     const name = String(key);
@@ -112,12 +117,16 @@ export function SettingsPage({ data, mutate, busy, onHoliday }: { data: Dashboar
           onClick={() => update('helpdeskTools', [...tools, { id: crypto.randomUUID(), name: '', owningDepartmentId: null }])}><Plus data-icon="inline-start" />Add tool</Button>}>
           <p className="field-help">When a request is for access or data owned by another department, that department’s team lead reviews it before Tech.</p>
           <FieldGroup>
-            {tools.map(tool => <div key={tool.id} className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]">
+            {tools.map(tool => <div key={tool.id} className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
               <FormField>Tool name<Input required maxLength={120} value={tool.name} onChange={event => update('helpdeskTools', tools.map(item => item.id === tool.id ? { ...item, name: event.target.value } : item))} /></FormField>
               <FormField>Owning department<FormSelect value={tool.owningDepartmentId ?? ''} onValueChange={value => update('helpdeskTools', tools.map(item => item.id === tool.id ? { ...item, owningDepartmentId: value || null } : item))}>
                 <option value="">No department</option>
                 {data.departments.filter(department => !department.isArchived || department.id === tool.owningDepartmentId).map(department => <option key={department.id} value={department.id}>{department.name}</option>)}
               </FormSelect></FormField>
+              <FormField>Access levels<Input value={tool.accessLevels?.join(',') ?? ''} placeholder="Default levels"
+                onChange={event => update('helpdeskTools', tools.map(item => item.id === tool.id ? { ...item, accessLevels: event.target.value.split(',') } : item))} />
+                <span className="field-help">Separate custom levels with commas.</span>
+              </FormField>
               <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${tool.name || 'tool'}`} onClick={() => update('helpdeskTools', tools.filter(item => item.id !== tool.id))}><X /></Button>
             </div>)}
           </FieldGroup>

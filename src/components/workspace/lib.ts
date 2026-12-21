@@ -785,10 +785,10 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
         if (!fields.tool && (intake.category === 'complaint' || ['q_howto', 'q_data', 'r_feature', 'r_change', 'r_access_tool', 'r_access_planner', 'r_data'].includes(intake.key))) {
           throw new Error('Choose the project or tool for this ticket.');
         }
-        const form = mutation.subtype ? validateTicketAnswers(ticketFields(intake, fields.tool, activeDepartments(next).map(team => team.name)), mutation.answers ?? {}) : null;
+        const form = mutation.subtype ? validateTicketAnswers(ticketFields(intake, fields.tool, activeDepartments(next).map(team => team.name), tool?.accessLevels), mutation.answers ?? {}) : null;
         if (form?.error) throw new Error(form.error);
         intake = { ...intake, queue: memberRequest ? 'product' : intake.queue,
-          ...(form ? { form: { subtype: intake.key, category: intake.category, answers: form.answers } } : {}) };
+          ...(form ? { form: { subtype: intake.key, category: intake.category, answers: form.answers, ...(tool?.accessLevels?.length ? { accessLevels: tool.accessLevels } : {}) } } : {}) };
         fields.tool = (fields.tool || String(form?.answers.toolName ?? '')).slice(0, 120);
         fields.category = legacyCategory(intake);
       }
@@ -817,7 +817,7 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
         const original = intake.form;
         const names = activeDepartments(next).map(team => team.name);
         if (typeof original.answers.department === 'string') names.push(original.answers.department);
-        const result = validateTicketAnswers(ticketFields({ key: original.subtype, category: original.category }, request.tool, names), mutation.answers);
+        const result = validateTicketAnswers(ticketFields({ key: original.subtype, category: original.category }, request.tool, names, original.accessLevels), mutation.answers);
         if (result.error) throw new Error(result.error);
         request.intake = { ...intake, form: { ...original, answers: result.answers } };
         if (original.subtype === 'r_tool') request.tool = String(result.answers.toolName ?? '');

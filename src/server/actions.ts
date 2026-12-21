@@ -580,7 +580,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
           throw new AppError("Choose the project or tool for this ticket.");
         }
         const accountTeams = intake.key === "r_account" ? await tx.select({ name: departments.name }).from(departments).where(eq(departments.isArchived, false)) : [];
-        const form = action.subtype ? validateTicketAnswers(ticketFields(intake, toolName, accountTeams.map(team => team.name)), action.answers ?? {}) : null;
+        const form = action.subtype ? validateTicketAnswers(ticketFields(intake, toolName, accountTeams.map(team => team.name), tool?.accessLevels), action.answers ?? {}) : null;
         if (form?.error) throw new AppError(form.error);
         // People raise requests for the team an admin put them in. Someone without a team waits until an admin sets it,
         // so nobody can choose a team and then read its requests.
@@ -599,7 +599,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }
         const memberRequest = !requester.isTeamLead;
         const ticketIntake = { ...intake, queue: memberRequest ? "product" as const : intake.queue,
-          ...(form ? { form: { subtype: intake.key, category: intake.category, answers: form.answers } } : {}) };
+          ...(form ? { form: { subtype: intake.key, category: intake.category, answers: form.answers, ...(tool?.accessLevels?.length ? { accessLevels: tool.accessLevels } : {}) } } : {}) };
         const [request] = await tx.insert(techRequests).values({
           ...(action.id ? { id: action.id } : {}), requesterId: actor.id, departmentId, title: action.title, description: action.description,
           category: legacyCategory(intake),
@@ -645,7 +645,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
           const teams = original.subtype === "r_account" ? await tx.select({ name: departments.name }).from(departments).where(eq(departments.isArchived, false)) : [];
           const names = teams.map(team => team.name);
           if (typeof original.answers.department === "string") names.push(original.answers.department);
-          const result = validateTicketAnswers(ticketFields({ key: original.subtype, category: original.category }, request.tool, names), action.answers);
+          const result = validateTicketAnswers(ticketFields({ key: original.subtype, category: original.category }, request.tool, names, original.accessLevels), action.answers);
           if (result.error) throw new AppError(result.error);
           if (!sameTicketAnswers(result.answers, original.answers)) {
             changes.intake = { ...intake, form: { ...original, answers: result.answers } };

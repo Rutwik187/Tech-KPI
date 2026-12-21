@@ -34,10 +34,28 @@ export interface HelpdeskTool {
   id: string;
   name: string;
   owningDepartmentId: string | null;
+  accessLevels?: string[];
+}
+
+export function accessToolKind(name: string) {
+  switch (name.trim().toLowerCase()) {
+    case 'planner':
+    case 'planners':
+    case 'microsoft planner':
+    case 'microsoft planners': return 'planner';
+    case 'shopify':
+    case 'shopify web': return 'shopify';
+    default: return 'generic';
+  }
 }
 
 export function catalogueToolForProject(tools: HelpdeskTool[], projectName: string) {
-  return tools.find(tool => tool.name.toLowerCase() === projectName.toLowerCase());
+  const name = projectName.trim().toLowerCase();
+  const exact = tools.find(tool => tool.name.trim().toLowerCase() === name);
+  const kind = accessToolKind(name);
+  if (exact || kind === 'generic') return exact;
+  const matches = tools.filter(tool => accessToolKind(tool.name) === kind);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function needsDepartmentReview(type: TicketType) {

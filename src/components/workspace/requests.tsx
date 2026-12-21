@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { useSearchParams } from 'next/navigation';
 import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CircleHelp, Clock3, Forward, Hourglass, Inbox, KeyRound, Link2, ListChecks, ListTodo, Lock, MessageSquareText, Paperclip, Pencil, PencilLine, Plus, Search, Send, Sparkles, Ticket, Trash2, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
 import type { DashboardData, Member, RequestCategory, RequestComment, RequestEvent, RequestMessageMode, RequestPlan, TechRequest, WorkItem } from '@/lib/types';
-import { productTasks, type ProductTask, catalogueToolForProject, legacyCategory, needsDepartmentReview, pendingApprovalDepartment, ticketCategories, ticketTargets, ticketTypes, workingTicketQueue, type TicketCategory } from '@/lib/helpdesk';
+import { productTasks, type ProductTask, accessToolKind, catalogueToolForProject, legacyCategory, needsDepartmentReview, pendingApprovalDepartment, ticketCategories, ticketTargets, ticketTypes, workingTicketQueue, type TicketCategory } from '@/lib/helpdesk';
 import { canFastTrackChange, detailPrompt, EXPECTED_IMPACTS, filedAnswers, FULLY_BLOCKED, needsCostApproval, sameTicketAnswers, ticketFields, validateTicketAnswers, type TicketAnswers } from '@/lib/helpdesk-form';
 import { HelpdeskFields } from './helpdesk-fields';
 import { isOrgAdmin, leadsWork } from '@/lib/permissions';
@@ -1319,25 +1319,33 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
   const selected = types.find(type => type.key === subtype);
   const tools = data.settings.helpdeskTools ?? [];
   const projects = data.helpdeskProjects ?? [];
-  const projectNames = new Set(projects.map(project => project.name.toLowerCase()));
+  const projectTargets = projects.map(project => ({ id: project.id, name: project.name, projectId: project.id, tool: catalogueToolForProject(tools, project.name) }));
+  const matchedTools = new Set(projectTargets.map(project => project.tool?.id));
   const targets = [
-    ...projects.map(project => ({ id: project.id, name: project.name, projectId: project.id, tool: catalogueToolForProject(tools, project.name) })),
-    ...tools.filter(tool => !projectNames.has(tool.name.toLowerCase())).map(tool => ({ id: tool.id, name: tool.name, projectId: undefined, tool })),
+    ...projectTargets,
+    ...tools.filter(tool => !matchedTools.has(tool.id)).map(tool => ({ id: tool.id, name: tool.name, projectId: undefined, tool })),
   ];
   const target = targets.find(option => option.id === targetId);
-  function chooseTarget(id: string) {
-    setTargetId(id);
+  function clearToolAccessAnswers() {
     setAnswersByType(previous => {
-      const clearAccess = (key: string) => previous[key] ? { ...previous[key], accessLevel: '' } : {};
-      return { ...previous, r_access_tool: clearAccess('r_access_tool'), r_access_planner: clearAccess('r_access_planner') };
+      const next = { ...previous };
+      for (const key of ['r_access_tool', 'r_access_planner']) {
+        if (previous[key]) next[key] = { ...previous[key], accessLevel: '', plan: '', bucket: '', shopifyStore: '' };
+      }
+      return next;
     });
+  }
+  function chooseTarget(id: string) {
+    if (id === targetId) return;
+    setTargetId(id);
+    clearToolAccessAnswers();
   }
   const answers = answersByType[formKey] ?? {};
   const formType = editing ? recorded && { key: recorded.subtype, category: recorded.category } : selected;
   const teamNames = teams.map(team => team.name);
   const previousDepartment = recorded?.answers.department;
   if (typeof previousDepartment === 'string' && !teamNames.includes(previousDepartment)) teamNames.push(previousDepartment);
-  const currentFields = formType ? ticketFields(formType, editing?.tool ?? target?.name ?? (targetId === 'other' ? toolName : ''), teamNames) : [];
+  const currentFields = formType ? ticketFields(formType, editing?.tool ?? target?.name ?? (targetId === 'other' ? toolName : ''), teamNames, editing ? recorded?.accessLevels : target?.tool?.accessLevels) : [];
   const visibleFields = currentFields.filter(item => !item.when || item.when(answers));
   const validation = validateTicketAnswers(currentFields, answers);
   const prompt = detailPrompt(formType);
@@ -1354,7 +1362,9 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
   const requiresTool = ['q_howto', 'q_data'].includes(subtype) || selected?.category === 'complaint'
     || ['r_feature', 'r_change', 'r_access_tool', 'r_access_planner', 'r_data'].includes(subtype);
   const showTool = !!selected && !['r_tool', 'r_account'].includes(subtype);
-  const revealDetails = !!selected && (selected.key !== 'q_howto' || !!target || targetId === 'other');
+  const toolAccess = subtype === 'r_access_tool' || subtype === 'r_access_planner';
+  const revealDetails = !!selected && (toolAccess ? !!target || (targetId === 'other' && !!toolName.trim())
+    : selected.key !== 'q_howto' || !!target || targetId === 'other');
   const departmentReview = selected && needsDepartmentReview(selected);
   const requiresKnownTarget = departmentReview && tools.some(tool => tool.owningDepartmentId);
   const awaitsApproval = departmentReview && target?.tool?.owningDepartmentId && target.tool.owningDepartmentId !== ownTeam?.id;
@@ -1480,11 +1490,11 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
                 <Input id="intake-tool-search" placeholder="Search projects and tools…" value={toolSearch} onChange={event => setToolSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
                 <div role="group" aria-label="Projects and tools">
                   {targets.filter(option => option.name.toLowerCase().includes(toolSearch.trim().toLowerCase())).map(option =>
-                    <button key={option.id} type="button" onClick={() => setTargetId(option.id)}>
+                    <button key={option.id} type="button" onClick={() => chooseTarget(option.id)}>
                       <span aria-hidden="true">{option.name.split(' ').slice(0, 2).map(word => word[0]).join('')}</span>
                       <span>{option.name}</span>
                     </button>)}
-                  <button type="button" onClick={() => setTargetId('other')}><span aria-hidden="true">+</span><span>Other</span></button>
+                  <button type="button" onClick={() => chooseTarget('other')}><span aria-hidden="true">+</span><span>Other</span></button>
                 </div>
               </div>
               <p className="field-help">Pick a project or tool to see the question fields.</p>
@@ -1496,7 +1506,7 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
                 {!requiresKnownTarget && <option value="other">Other</option>}
               </FormSelect>
             </FormField>)}
-            {showTool && targetId === 'other' && !requiresKnownTarget && <FormField>Project or tool name<Input required={requiresTool} maxLength={120} value={toolName} onChange={event => { setToolName(event.target.value); if (subtype === 'r_access_tool') changeAnswer('accessLevel', ''); }} /></FormField>}
+            {showTool && targetId === 'other' && !requiresKnownTarget && <FormField>Project or tool name<Input required={requiresTool} maxLength={120} value={toolName} onChange={event => { if (accessToolKind(toolName) !== accessToolKind(event.target.value)) clearToolAccessAnswers(); setToolName(event.target.value); }} /></FormField>}
             {revealDetails && <>
               <FormField>Title<Input name="title" required minLength={3} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} autoComplete="off" /></FormField>
               {!editing && data.mode === 'live' && <SimilarTickets data={data} title={title} busy={busy} mutate={mutate} />}

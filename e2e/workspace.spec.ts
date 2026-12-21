@@ -1374,6 +1374,58 @@ test('someone from another team raises a request, a project manager forwards it,
   expect(pageErrors).toEqual([]);
 });
 
+test('tool access updates its fields and saves only the selected tool’s answers', async ({ page }) => {
+  const seed = createDemoData();
+  const project = seed.projects.find(item => item.name === 'Commerce')!;
+  seed.projects.push({ ...project, id: randomUUID(), name: 'Planners' }, { ...project, id: randomUUID(), name: 'Shopify Web' });
+  seed.settings.helpdeskTools = [
+    { id: randomUUID(), name: 'Microsoft Planner', owningDepartmentId: null },
+    { id: randomUUID(), name: 'Shopify', owningDepartmentId: null },
+    { id: randomUUID(), name: 'CRM', owningDepartmentId: null, accessLevels: ['Sales user', 'Sales manager'] },
+  ];
+  await page.addInitScript(data => localStorage.setItem('urban-gabru-kpi-demo-v11', JSON.stringify(data)), seed);
+  await openDemo(page, 'requests');
+  await chooseOption(page, page.getByRole('combobox', { name: 'View the demo as' }), 'Priya Kapoor · Sales team lead');
+  await page.getByRole('button', { name: 'Raise a ticket', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^Request/ }).click();
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Request type' }), 'Tool access');
+  const tool = dialog.getByRole('combobox', { name: 'Which project or tool?' });
+  await expect(dialog.getByRole('combobox', { name: 'Access level' })).toHaveCount(0);
+
+  await chooseOption(page, tool, 'Planners');
+  await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Launch plan access');
+  await dialog.getByRole('textbox', { name: 'Which plan?' }).fill('Q1 launch');
+  await dialog.getByRole('textbox', { name: 'Bucket name' }).fill('Content');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Access level' }), 'Member');
+
+  await chooseOption(page, tool, 'Shopify Web');
+  await expect(dialog.getByRole('textbox', { name: 'Bucket name' })).toHaveCount(0);
+  await expect(dialog.getByRole('combobox', { name: 'Access level' })).toHaveText('Select');
+  await dialog.getByRole('textbox', { name: 'Shopify store' }).fill('Online store');
+  await chooseOption(page, tool, 'CRM');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Access level' }), 'Sales user');
+  await expect(dialog.getByRole('textbox', { name: 'Shopify store' })).toHaveCount(0);
+
+  await chooseOption(page, tool, 'Planners');
+  await expect(dialog.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Launch plan access');
+  await expect(dialog.getByRole('textbox', { name: 'Which plan?' })).toHaveValue('');
+  await dialog.getByRole('textbox', { name: 'Which plan?' }).fill('Q1 launch');
+  await dialog.getByRole('textbox', { name: 'Bucket name' }).fill('Content');
+  const answers = { accessAction: 'New access', accessLevel: 'Member', forWhom: 'Me', reason: 'New project or task', duration: 'Permanent', ownsTool: 'Yes' };
+  for (const [label, answer] of [
+    ['Action', answers.accessAction], ['Access level', answers.accessLevel], ['For whom?', answers.forWhom],
+    ['Reason', answers.reason], ['Until when?', answers.duration], ['Is the tool owned by your department?', answers.ownsTool],
+  ]) await chooseOption(page, dialog.getByRole('combobox', { name: label, exact: true }), answer);
+  await dialog.getByRole('button', { name: 'Raise ticket', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const saved = (await readDemoData(page)).techRequests.find(ticket => ticket.title === 'Launch plan access');
+  expect(saved?.intake?.form?.answers).toEqual({ ...answers, plan: 'Q1 launch', bucket: 'Content' });
+  await page.getByRole('button', { name: 'Launch plan access', exact: true }).click();
+  await expect(page.locator('.drawer')).toContainText('Bucket name');
+  await expect(page.locator('.drawer')).toContainText('Content');
+});
+
 test('a new feature requires the specified answers and shows them in the saved ticket', async ({ page }) => {
   await openDemo(page, 'requests');
   await chooseOption(page, page.getByRole('combobox', { name: 'View the demo as' }), 'Priya Kapoor · Sales team lead');
