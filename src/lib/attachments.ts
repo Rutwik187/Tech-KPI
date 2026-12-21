@@ -1,11 +1,8 @@
-/**
- * The files people can attach to tickets, bugs, and requests. The server and the upload form share these rules.
- * Browsers often send no type for documents and logs, so the extension decides, and a type the browser sends must agree with it.
- * Web pages and scripts are never accepted, and every download is served as a file to save.
- */
+/** Any nonempty file can be attached. A small list of known formats also supports previews. */
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const DOWNLOAD_MIME_TYPE = 'application/octet-stream';
 
-export type AttachmentKind = 'image' | 'pdf' | 'video' | 'document' | 'sheet' | 'slides' | 'text';
+export type AttachmentKind = 'image' | 'pdf' | 'video' | 'document' | 'sheet' | 'slides' | 'text' | 'file';
 /** How a file shows in the app's viewer. Files without a preview download instead. */
 export type PreviewKind = 'image' | 'pdf' | 'video' | 'text';
 type FileRule = { mimeType: string; kind: AttachmentKind; viewable: boolean; alsoSentAs?: string[] };
@@ -33,25 +30,27 @@ const RULES: Record<string, FileRule> = {
   md: { mimeType: 'text/markdown', kind: 'text', viewable: true, alsoSentAs: ['text/plain', 'text/x-markdown'] },
   json: { mimeType: 'application/json', kind: 'text', viewable: true, alsoSentAs: ['text/plain'] },
 };
-/** Types a browser sends when it does not know a file. The extension decides then. */
-const UNKNOWN_TYPES = new Set(['', 'application/octet-stream']);
+const DOWNLOAD_ONLY: FileRule = { mimeType: DOWNLOAD_MIME_TYPE, kind: 'file', viewable: false };
 
-/** The rule for a file, from its name and the type the browser sent, or null when it cannot be attached. */
-export function attachmentType(name: string, sentType = ''): FileRule | null {
-  const dot = name.lastIndexOf('.');
-  const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-  const rule = RULES[extension];
-  if (!rule) return null;
-  const sent = sentType.toLowerCase().split(';')[0].trim();
-  if (UNKNOWN_TYPES.has(sent) || sent === rule.mimeType || rule.alsoSentAs?.includes(sent)) return rule;
-  return null;
+function mediaType(value: string) {
+  return value.toLowerCase().split(';')[0].trim();
 }
 
-/** For the file picker, and for the message when a file is refused. */
-export const ATTACHMENT_ACCEPT = {
-  input: Object.keys(RULES).map((extension) => `.${extension}`).join(','),
-  label: 'an image, PDF, short video, Word, Excel, PowerPoint, CSV, or text file',
-};
+/** Use a known MIME type when the extension and browser agree. Everything else downloads as binary data. */
+export function attachmentType(name: string, sentType = ''): FileRule {
+  const dot = name.lastIndexOf('.');
+  const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  const rule = Object.hasOwn(RULES, extension) ? RULES[extension] : undefined;
+  const sent = mediaType(sentType);
+  if (rule && (!sent || sent === DOWNLOAD_MIME_TYPE || sent === rule.mimeType || rule.alsoSentAs?.includes(sent))) return rule;
+  return DOWNLOAD_ONLY;
+}
+
+/** Preserve download-only status when storage reports binary data or no content type. */
+export function storedAttachmentType(name: string, storedType = ''): FileRule {
+  const type = mediaType(storedType);
+  return type && type !== DOWNLOAD_MIME_TYPE ? attachmentType(name, type) : DOWNLOAD_ONLY;
+}
 
 /** "820 KB", "2.4 MB". */
 export function fileSize(bytes: number) {
@@ -61,17 +60,16 @@ export function fileSize(bytes: number) {
 }
 
 /** Why a file cannot be attached, before it is sent, or null when it can. */
-export function attachmentProblem(file: Pick<File, 'name' | 'size' | 'type'>): string | null {
+export function attachmentProblem(file: Pick<File, 'name' | 'size'>): string | null {
   if (file.size === 0) return `${file.name} is empty.`;
   if (file.size > MAX_ATTACHMENT_BYTES) return `${file.name} is ${fileSize(file.size)}. Each file can be up to 10 MB.`;
-  if (!attachmentType(file.name, file.type)) return `${file.name} cannot be attached. Use ${ATTACHMENT_ACCEPT.label}.`;
   return null;
 }
 
 /** How the viewer shows this file, or null when it only downloads. Text is always shown as plain text, never run as a page. */
 export function previewKind(name: string, mimeType: string): PreviewKind | null {
-  const rule = attachmentType(name, mimeType);
-  if (!rule?.viewable) return null;
+  const rule = storedAttachmentType(name, mimeType);
+  if (!rule.viewable) return null;
   if (rule.kind === 'image' || rule.kind === 'pdf' || rule.kind === 'video') return rule.kind;
   return rule.kind === 'text' || rule.mimeType === 'text/csv' ? 'text' : null;
 }
