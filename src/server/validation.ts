@@ -39,7 +39,10 @@ const ticketType = z.object({
   key: subtype, category: z.enum(["query", "request", "complaint"]),
   label: z.string().trim().min(1).max(100), help: z.string().trim().min(1).max(240),
   queue: z.enum(["product", "tech"]), active: z.boolean(),
+  firstReplyHours: z.number().positive().max(720).optional(),
+  resolutionHours: z.number().positive().max(720).optional(),
 }).strict();
+const attachmentIds = z.array(uuid).max(10).optional();
 const commentBody = z.string().trim().min(1, "Write a comment first.").max(5000, "Keep a comment under 5,000 characters.");
 /** A request's plan: up to 50 features, 30 timeline steps, and notes. Ids come from the page and only order the rows. */
 const requestPlan = z.object({
@@ -152,15 +155,23 @@ export const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("withdrawTechRequest"), id: uuid }).strict(),
   // A project manager or the tech lead corrects a request before it is assigned, forwards it, or returns it.
   z.object({ action: z.literal("editTechRequest"), id: uuid, patch: z.object(techRequestFields).partial().strict(), answers: ticketAnswers.optional() }).strict(),
-  z.object({ action: z.literal("forwardTechRequest"), id: uuid, forInput: z.boolean().optional(), priority: priority.optional(), note: z.string().trim().max(5000).optional() }).strict(),
+  z.object({ action: z.literal("forwardTechRequest"), id: uuid, forInput: z.boolean().optional(), priority: priority.optional(), note: z.string().trim().max(5000).optional(), attachmentIds }).strict(),
+  z.object({ action: z.literal("followHelpdeskTicket"), id: uuid, follow: z.boolean() }).strict(),
+  z.object({ action: z.literal("mergeHelpdeskTicket"), id: uuid, mainId: uuid }).strict(),
+  z.object({ action: z.literal("reassignHelpdeskTicket"), id: uuid, reason: commentBody, attachmentIds }).strict(),
+  z.object({ action: z.literal("parkProductRequest"), id: uuid, month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).nullable() }).strict(),
   z.object({ action: z.literal("approveProductRequest"), id: uuid, note: reason.min(3), costApproved: z.boolean().optional(), smallChange: z.boolean().optional(), priority: priority.optional() }).strict(),
   z.object({ action: z.literal("decideDepartmentApproval"), id: uuid, approved: z.boolean(), reason: reason.optional() }).strict(),
-  z.object({ action: z.literal("answerQuery"), id: uuid, body: commentBody }).strict(),
-  z.object({ action: z.literal("respondToAnswer"), id: uuid, accepted: z.boolean() }).strict(),
+  z.object({ action: z.literal("answerQuery"), id: uuid, body: commentBody, attachmentIds }).strict(),
+  z.object({ action: z.literal("respondToAnswer"), id: uuid, accepted: z.boolean(), reason: z.string().trim().max(120).optional(), note: z.string().trim().max(5000).optional(), attachmentIds }).strict(),
   z.object({ action: z.literal("rerouteTicket"), id: uuid, subtype, reason: reason.min(3) }).strict(),
-  z.object({ action: z.literal("returnTechRequest"), id: uuid, reason: z.string().trim().min(3, "Say what the project manager should check.").max(5000) }).strict(),
+  z.object({ action: z.literal("returnTechRequest"), id: uuid, reason: z.string().trim().min(3, "Say what the project manager should check.").max(5000), attachmentIds }).strict(),
   // Anyone who can see a request can comment on it. Only the tech side can mark a comment internal.
-  z.object({ action: z.literal("addRequestComment"), requestId: uuid, body: commentBody, internal: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal("addRequestComment"), requestId: uuid, body: z.string().trim().max(5000), internal: z.boolean().optional(), attachmentIds,
+    mode: z.enum(["reply", "info", "approval", "internal"]).optional(),
+    review: z.object({ messageId: uuid, approved: z.boolean() }).strict().optional(),
+    assign: z.boolean().optional(), mentions: z.array(z.string().min(1).max(150)).max(10).optional(),
+  }).strict().refine(value => value.body || value.attachmentIds?.length || value.review?.approved, "Write a message or attach a file."),
   z.object({ action: z.literal("deleteRequestComment"), id: uuid }).strict(),
   // The plan: a project manager or the tech lead saves a draft, then sends it. The requester confirms what was sent.
   z.object({ action: z.literal("savePlan"), id: uuid, plan: requestPlan }).strict(),
@@ -175,7 +186,8 @@ export const actionSchema = z.discriminatedUnion("action", [
     .refine((assign) => assign.type === "bug" || assign.estimateHours !== undefined, "Estimate the hours this work needs.")
     .refine((assign) => assign.type === "task" || (assign.estimateHours === undefined && !assign.dueDate), "A bug has a fix-by time instead of an estimate or a date."),
   z.object({ action: z.literal("completeTechRequest"), id: uuid }).strict(),
-  z.object({ action: z.literal("declineTechRequest"), id: uuid, reason: z.string().trim().min(3, "Say why you are declining, so the team knows what to do next.").max(2000) }).strict(),
+  z.object({ action: z.literal("raiseRequestAgain"), id: uuid, note: z.string().trim().min(1).max(2000), title: shortText.optional(), description: z.string().trim().min(1).max(5000).optional() }).strict(),
+  z.object({ action: z.literal("declineTechRequest"), id: uuid, invalid: z.boolean().optional(), reason: z.string().trim().min(3, "Say why you are declining, so the team knows what to do next.").max(2000) }).strict(),
   z.object({ action: z.literal("createDepartment"), name: departmentName }).strict(),
   z.object({ action: z.literal("updateDepartment"), id: uuid, name: departmentName.optional(), isArchived: z.boolean().optional() }).strict(),
 ]);

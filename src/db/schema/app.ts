@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import type { RequestCategory, RequestPlan, Settings, SharedPlan, TechRequest } from "@/lib/types";
+import type { RequestCategory, RequestPlan, Settings, SharedPlan, TechRequest, TicketConversation } from "@/lib/types";
 import type { TicketIntake } from "@/lib/helpdesk-form";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 import { user } from "./auth";
@@ -134,6 +134,13 @@ export const techRequests = pgTable("tech_kpi_tech_request", {
   reviewedById: text("reviewed_by_id").references(() => user.id, { onDelete: "set null" }), reviewedAt: stamp("reviewed_at"), reviewNote: text("review_note"),
   itemId: uuid("item_id").references(() => workItems.id, { onDelete: "set null" }),
   // The plan's working draft, and the last version sent to the requester. See migration 0015.
+  duplicateOf: text("duplicate_of"),
+  invalid: boolean("invalid").notNull().default(false),
+  raisedAgainFrom: text("raised_again_from"),
+  raisedAgainAs: text("raised_again_as"),
+  resolvedAt: stamp("resolved_at"),
+  parkedUntil: date("parked_until", { mode: "string" }),
+  conversation: jsonb("conversation").$type<TicketConversation>(),
   plan: jsonb("plan").$type<RequestPlan>(), planShared: jsonb("plan_shared").$type<SharedPlan>(),
   createdAt: stamp("created_at").defaultNow().notNull(), updatedAt: stamp("updated_at").defaultNow().notNull(),
 }, (t) => [
@@ -149,6 +156,11 @@ export const techRequests = pgTable("tech_kpi_tech_request", {
   check("tech_kpi_tech_request_decline_reason", sql`${t.status} <> 'declined' OR length(btrim(coalesce(${t.reviewNote}, ''))) > 0`),
   check("tech_kpi_tech_request_tool_length", sql`length(${t.tool}) <= 120`),
 ]);
+export const ticketFollowers = pgTable("tech_kpi_ticket_follower", {
+  requestId: uuid("request_id").notNull().references(() => techRequests.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+}, (t) => [primaryKey({ columns: [t.requestId, t.userId] })]);
+
 /** A message on a request. Internal messages are for the tech side only, so a requester never receives them. */
 export const requestComments = pgTable("tech_kpi_request_comment", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -204,11 +216,15 @@ export const settings = pgTable("tech_kpi_settings", {
 export const attachments = pgTable("tech_kpi_attachment", {
   id: uuid("id").defaultRandom().primaryKey(), itemId: uuid("item_id").references(() => workItems.id, { onDelete: "cascade" }),
   requestId: uuid("request_id").references(() => techRequests.id, { onDelete: "cascade" }),
+  commentId: uuid("comment_id").references(() => requestComments.id, { onDelete: "cascade" }),
+  draft: boolean("draft").notNull().default(false),
   uploadedById: text("uploaded_by_id").notNull().references(() => user.id), name: text("name").notNull(),
   mimeType: text("mime_type").notNull(), size: integer("size").notNull(), objectKey: text("object_key").notNull(),
   createdAt: stamp("created_at").defaultNow().notNull(),
 }, (t) => [
   index("tech_kpi_attachment_item_idx").on(t.itemId), index("tech_kpi_attachment_request_idx").on(t.requestId),
+  index("tech_kpi_attachment_comment_idx").on(t.commentId),
+  check("tech_kpi_attachment_conversation_target", sql`(NOT ${t.draft} AND ${t.commentId} IS NULL) OR (${t.requestId} IS NOT NULL AND NOT (${t.draft} AND ${t.commentId} IS NOT NULL))`),
   check("tech_kpi_attachment_one_target", sql`(${t.itemId} IS NULL) <> (${t.requestId} IS NULL)`),
 ]);
 

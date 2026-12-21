@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { headers } from "next/headers";
 import { productLead } from "./product-lead";
 import { db } from "@/db";
-import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, settings, techRequests, ticketRequests, user, workItems } from "@/db/schema";
+import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, settings, techRequests, ticketFollowers, ticketRequests, user, workItems } from "@/db/schema";
 import type { DashboardData, DueDateRequest, Member, RequestComment, RequestEvent, Role, TechRequest, TicketRequest, WorkItem } from "@/lib/types";
 import { withDefaults } from "./default-settings";
 import { memberRole, requireSession } from "./authz";
@@ -48,7 +48,7 @@ const assignee = alias(user, "assignee");
  * History steps a requester may read. Returning a request to a project manager, and comment removals, are tech-side
  * housekeeping, so the requester's history leaves them out. Their stage already shows where the request is.
  */
-const REQUESTER_EVENTS = new Set(["tech_request.created", "tech_request.rerouted", "tech_request.product_approved", "tech_request.team_approved", "tech_request.department_approved", "tech_request.answered", "tech_request.closed", "tech_request.reopened", "tech_request.updated", "tech_request.forwarded", "tech_request.assigned", "tech_request.completed", "tech_request.declined", "tech_request.plan_shared", "tech_request.plan_confirmed", "attachment.added", "attachment.removed"]);
+const REQUESTER_EVENTS = new Set(["tech_request.created", "tech_request.rerouted", "tech_request.reassigned", "tech_request.product_approved", "tech_request.parked", "tech_request.unparked", "tech_request.team_approved", "tech_request.department_approved", "tech_request.answered", "tech_request.closed", "tech_request.auto_closed", "tech_request.reopened", "tech_request.updated", "tech_request.forwarded", "tech_request.assigned", "tech_request.completed", "tech_request.info_requested", "tech_request.info_received", "tech_request.files_shared", "tech_request.files_reviewed", "tech_request.declined", "tech_request.invalid", "tech_request.merged", "tech_request.raised_again", "tech_request.plan_shared", "tech_request.plan_confirmed", "attachment.added", "attachment.removed"]);
 /** History steps everyone on the tech side reads. Comments are shown as comments, so they are not repeated as steps. */
 const HIDDEN_EVENTS = new Set(["tech_request.commented", "tech_request.comment_removed", "tech_request.plan_saved"]);
 
@@ -66,7 +66,7 @@ async function loadTechRequests(where: SQL | undefined, limit: number, viewer: R
   const ids = rows.map(({ request }) => request.id);
   const requester = viewer === "requester";
   const author = alias(user, "author");
-  const [commentRows, eventRows, fileCounts] = ids.length ? await Promise.all([
+  const [commentRows, eventRows, fileCounts, messageFiles, followed] = ids.length ? await Promise.all([
     db.select({ comment: requestComments, authorName: author.name, authorRole: author.role }).from(requestComments)
       .innerJoin(author, eq(author.id, requestComments.authorId))
       .where(and(inArray(requestComments.requestId, ids), requester ? eq(requestComments.internal, false) : undefined))
@@ -75,24 +75,36 @@ async function loadTechRequests(where: SQL | undefined, limit: number, viewer: R
       .where(and(inArray(activities.entityId, ids), sql`(${activities.action} LIKE 'tech_request.%' OR ${activities.action} LIKE 'attachment.%')`))
       .orderBy(activities.createdAt),
     db.select({ requestId: attachments.requestId, count: sql<number>`count(*)::int` }).from(attachments)
-      .where(inArray(attachments.requestId, ids)).groupBy(attachments.requestId),
-  ]) : [[], [], []];
+      .where(and(inArray(attachments.requestId, ids), eq(attachments.draft, false), isNull(attachments.commentId))).groupBy(attachments.requestId),
+    db.select({ id: attachments.id, name: attachments.name, commentId: requestComments.id }).from(attachments)
+      .innerJoin(requestComments, eq(requestComments.id, attachments.commentId))
+      .where(and(inArray(attachments.requestId, ids), requester ? eq(requestComments.internal, false) : undefined))
+      .orderBy(attachments.createdAt),
+    viewerId ? db.select({ id: ticketFollowers.requestId }).from(ticketFollowers).where(and(eq(ticketFollowers.userId, viewerId), inArray(ticketFollowers.requestId, ids))) : [],
+  ]) : [[], [], [], [], []];
+  const following = new Set(followed.map(row => row.id));
+  const filesByComment = new Map<string, { id: string; name: string }[]>();
+  for (const { commentId, id, name } of messageFiles) {
+    const files = filesByComment.get(commentId) ?? [];
+    files.push({ id, name });
+    filesByComment.set(commentId, files);
+  }
   const comments = new Map<string, RequestComment[]>();
   for (const { comment, authorName, authorRole } of commentRows) {
     const list = comments.get(comment.requestId) ?? [];
-    list.push({ id: comment.id, requestId: comment.requestId, authorId: comment.authorId, authorName, authorRole: memberRole(authorRole), body: comment.body, internal: comment.internal, createdAt: comment.createdAt.toISOString() });
+    list.push({ id: comment.id, requestId: comment.requestId, authorId: comment.authorId, authorName, authorRole: memberRole(authorRole), body: comment.body, files: filesByComment.get(comment.id), internal: comment.internal, createdAt: comment.createdAt.toISOString() });
     comments.set(comment.requestId, list);
   }
   const history = new Map<string, RequestEvent[]>();
   for (const { event, actorName } of eventRows) {
     if (HIDDEN_EVENTS.has(event.action) || (requester && !REQUESTER_EVENTS.has(event.action))) continue;
     // A forwarding note is for the tech lead. The decline reason and the assignment note are written for the requester.
-    const publicNote = event.action === "tech_request.declined" || event.action === "tech_request.assigned" || event.action === "tech_request.plan_shared";
+    const publicNote = event.action === "tech_request.invalid" || event.action === "tech_request.declined" || event.action === "tech_request.assigned" || event.action === "tech_request.plan_shared";
     const list = history.get(event.entityId) ?? [];
     list.push({
       id: event.id, action: event.action, actorId: event.actorId, actorName, createdAt: event.createdAt.toISOString(),
       note: requester && !publicNote ? null : event.reason,
-      payload: requester ? pick(event.payload, ["name", "changes", "type", "version", "plan", "smallChange"]) : event.payload,
+      payload: requester ? pick(event.payload, ["name", "changes", "type", "version", "plan", "smallChange", "approved"]) : event.payload,
     });
     history.set(event.entityId, list);
   }
@@ -109,6 +121,10 @@ async function loadTechRequests(where: SQL | undefined, limit: number, viewer: R
       key: itemKey(item), type: item.type, status: item.status, assigneeId: item.assigneeId, assigneeName: assigneeName ?? "A developer", dueDate: item.dueDate,
       doneAt: (item.type === "task" ? item.completedAt : item.fixedAt)?.toISOString() ?? null,
     } : null,
+    following: following.has(request.id), duplicateOf: request.duplicateOf,
+    invalid: request.invalid, raisedAgainFrom: request.raisedAgainFrom, raisedAgainAs: request.raisedAgainAs,
+    resolvedAt: request.resolvedAt?.toISOString() ?? null,
+    parkedUntil: request.parkedUntil, conversation: request.conversation,
     comments: comments.get(request.id) ?? [], history: history.get(request.id) ?? [], attachmentCount: files.get(request.id) ?? 0,
     // A requester reads the plan that was sent, never the draft.
     plan: requester ? null : request.plan ?? null, sharedPlan: request.planShared ?? null,
@@ -166,15 +182,16 @@ async function loadRequesterData(currentUser: Member): Promise<DashboardData> {
  * Names of requesters, commenters, and developers come with each request, so no list of people is needed.
  */
 async function loadManagerData(currentUser: Member): Promise<DashboardData> {
-  const [departmentRows, settingRows, requests, lead, helpdeskProjects] = await Promise.all([
-    loadDepartments(), db.select().from(settings).where(eq(settings.id, 1)), loadTechRequests(and(visibleToQueues, sql`(${techRequests.intake} IS NULL OR ${techRequests.intake}->>'queue' = 'product')`), 500, "project_manager"),
+  const [departmentRows, settingRows, requests, lead, helpdeskProjects, holidayRows] = await Promise.all([
+    loadDepartments(), db.select().from(settings).where(eq(settings.id, 1)), loadTechRequests(and(visibleToQueues, or(eq(techRequests.requesterId, currentUser.id), sql`(${techRequests.intake} IS NULL OR ${techRequests.intake}->>'queue' = 'product' OR ${techRequests.intake}->>'forProductInput' = 'true')`)), 500, "project_manager", currentUser.id),
     productLead(db),
     db.select({ id: projects.id, name: projects.name }).from(projects)
       .where(and(eq(projects.isArchived, false), eq(projects.isAdhoc, false))).orderBy(asc(projects.name)),
+    db.select().from(holidays),
   ]);
   return {
-    currentUser, members: [currentUser], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: [],
-    settings: withDefaults(settingRows[0]?.value), mode: "live", departments: departmentRows, techRequests: requests, productTechLead: lead?.name, helpdeskProjects,
+    currentUser, members: [currentUser], projects: [], phases: [], items: [], requests: [], dueDateRequests: [], activities: [], leaves: [], leaveRequests: [], holidays: holidayRows,
+    settings: withDefaults(settingRows[0]?.value), mode: "live", departments: departmentRows, techRequests: requests, productTechLead: lead?.name, productTechLeadId: lead?.id, helpdeskProjects,
   };
 }
 
@@ -203,7 +220,7 @@ async function loadDashboardData(currentUser: Member): Promise<DashboardData> {
   ]);
   const itemIds = itemRows.map((item) => item.id);
   // The tech lead triages every team's requests. A developer sees the requests behind their own tickets and bugs.
-  const techRequestRows = isAdmin ? await loadTechRequests(orgAdmin ? undefined : visibleToQueues, 500, currentUser.role)
+  const techRequestRows = isAdmin ? await loadTechRequests(orgAdmin ? undefined : visibleToQueues, 500, currentUser.role, currentUser.id)
     : itemIds.length ? await loadTechRequests(inArray(techRequests.itemId, itemIds), 500, "developer") : [];
   const assignedProjects = new Set(membershipRows.filter((row) => row.userId === currentUser.id).map((row) => row.projectId));
   const historicalProjects = new Set([...itemRows, ...requestRows].map((row) => row.projectId));

@@ -14,7 +14,7 @@ type RequestRow = typeof techRequests.$inferSelect;
  * Requests still with the requester's team are private to that team and admins.
  */
 export async function canSeeRequest(executor: Executor, actor: Member, request: Pick<RequestRow, "requesterId" | "departmentId" | "itemId" | "intake" | "teamApprovalStatus" | "approvalDepartmentId" | "departmentApprovedAt" | "status">): Promise<boolean> {
-  if (can(actor, "requests.review")) return actor.role === "admin" || (!heldByRequesterTeam(request) && (actor.role !== "project_manager" || !request.intake || request.intake.queue === "product"));
+  if (can(actor, "requests.review")) return actor.role === "admin" || (!heldByRequesterTeam(request) && (actor.role !== "project_manager" || request.requesterId === actor.id || !request.intake || (request.intake.queue === "product" || !!request.intake.forProductInput)));
   if (actor.role === "requester") return request.requesterId === actor.id || (!!actor.departmentId && (request.departmentId === actor.departmentId
     || (can(actor, "department.lead") && pendingApprovalDepartment(request) === actor.departmentId)));
   if (!request.itemId) return false;

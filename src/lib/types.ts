@@ -38,14 +38,28 @@ export type RequestCategory = 'feature' | 'tool' | 'change' | 'problem' | 'data'
  */
 export type TechRequestStatus = 'new' | 'forwarded' | 'assigned' | 'declined' | 'answered' | 'closed';
 /** A message on a request. An internal one is for the tech side only: project managers, the tech lead, and developers. */
-export interface RequestComment { id: string; requestId: string; authorId: string; authorName: string; authorRole: Role; body: string; internal: boolean; createdAt: string; }
+export interface RequestCommentFile { id: string; name: string; }
+export interface RequestComment { files?: RequestCommentFile[]; id: string; requestId: string; authorId: string; authorName: string; authorRole: Role; body: string; internal: boolean; createdAt: string; }
 /** One step in a request's history, such as raised, forwarded, or assigned. A requester gets only the steps meant for them. */
 export interface RequestEvent { id: string; action: string; actorId: string; actorName: string; note: string | null; payload: Record<string, unknown>; createdAt: string; }
 /**
  * Work another team asks the tech team for. A project manager forwards it, then the tech lead assigns it, which makes a ticket or a bug.
  * After that, `work` follows that item, so a requester sees progress without seeing any tickets.
  */
+export type RequestMessageMode = 'reply' | 'info' | 'approval' | 'internal';
+export interface TicketConversation {
+  waiting?: { messageId: string; reminderAt: string; remindedAt?: string };
+  approval?: { messageId: string; state: 'waiting' | 'approved' | 'changes'; responseId?: string };
+}
 export interface TechRequest {
+  following?: boolean;
+  duplicateOf?: string | null;
+  invalid?: boolean;
+  raisedAgainFrom?: string | null;
+  raisedAgainAs?: string | null;
+  resolvedAt?: string | null;
+  parkedUntil?: string | null;
+  conversation?: TicketConversation | null;
   id: string; key: string; requesterId: string; requesterName: string; departmentId: string;
   title: string; description: string; category: RequestCategory; tool: string; priority: Priority; neededBy: string | null;
   intake?: import('./helpdesk-form').TicketIntake | null;
@@ -75,6 +89,7 @@ export interface Attachment { id: string; name: string; size: number; mimeType: 
 export interface RequestWork { key: string; type: WorkItem['type']; status: WorkItem['status']; assigneeId: string; assigneeName: string; dueDate: string | null; doneAt: string | null; }
 export interface DashboardData { currentUser: Member; members: Member[]; projects: Project[]; phases: Phase[]; items: WorkItem[]; requests: TicketRequest[]; dueDateRequests: DueDateRequest[]; activities: Activity[]; leaves: Leave[]; leaveRequests: LeaveRequest[]; holidays: Holiday[]; settings: Settings; mode: 'live' | 'demo'; departments: Department[]; techRequests: TechRequest[];
   productTechLead?: string;
+  productTechLeadId?: string;
   /** Active project names and IDs for the helpdesk picker. */
   helpdeskProjects?: Pick<Project, 'id' | 'name'>[];
   /** True when nobody active has the project manager role. New requests then go straight to the tech lead. */

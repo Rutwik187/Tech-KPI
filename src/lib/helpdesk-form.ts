@@ -1,7 +1,7 @@
 import type { TicketType } from './helpdesk';
 
 export type TicketAnswers = Record<string, string | string[]>;
-export type TicketIntake = TicketType & { fromProduct?: boolean; linkedTicket?: string; forInput?: boolean; form?: { subtype: string; category: TicketType['category']; answers: TicketAnswers } };
+export type TicketIntake = TicketType & { fromProduct?: boolean; linkedTicket?: string; forInput?: boolean; forProductInput?: boolean; form?: { subtype: string; category: TicketType['category']; answers: TicketAnswers } };
 
 type FieldKind = 'select' | 'text' | 'textarea' | 'date' | 'email' | 'emails' | 'phone' | 'multi';
 type FieldOptions = {

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, ne, notInArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { DeleteObjectCommand } from "@aws-sdk/client-s3";
-import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, session, settings, techRequests, ticketRequests, user, workItems } from "@/db/schema";
+import { account, activities, attachments, departments, dueDateRequests, holidays, leaves, leaveRequests, memberProfiles, projectMembers, projectPhases, projects, requestComments, session, settings, techRequests, ticketFollowers, ticketRequests, user, workItems } from "@/db/schema";
 import type { Member, TechRequestStatus } from "@/lib/types";
 import { attachmentBucket, storageClient } from "@/lib/storage";
 import { canSeeRequest } from "./request-access";
@@ -15,9 +15,9 @@ import { ACTION_CAPABILITY, can, isOrgAdmin, isTechTeam, leadsWork, manageableRo
 import { AppError } from "./errors";
 import type { DataAction } from "./validation";
 import { DEFAULT_SETTINGS } from "./default-settings";
-import { creditedAt, dateKey, dueDateAfterHours, isWorkingDay, shiftDate, workingHoursBetween, type WorkCalendar } from "@/lib/kpi/calendar";
+import { addWorkingHours, creditedAt, dateKey, dueDateAfterHours, isWorkingDay, shiftDate, workingHoursBetween, type WorkCalendar } from "@/lib/kpi/calendar";
 import { linkMicrosoftAccount } from "./microsoft-accounts";
-import { productIntake, catalogueToolForProject, heldByRequesterTeam, legacyCategory, legacyTicketTypes, needsDepartmentReview, pendingApprovalDepartment, ticketTypes, type TicketQueue } from "@/lib/helpdesk";
+import { productIntake, catalogueToolForProject, heldByRequesterTeam, legacyCategory, legacyTicketTypes, needsDepartmentReview, pendingApprovalDepartment, ticketTypes, workingTicketQueue, type TicketQueue } from "@/lib/helpdesk";
 import { canFastTrackChange, needsCostApproval, sameTicketAnswers, ticketFields, ticketWorkDescription, validateTicketAnswers } from "@/lib/helpdesk-form";
 import { ADHOC_PROJECT_ID } from "@/lib/project-defaults";
 
@@ -26,6 +26,20 @@ type ItemRow = typeof workItems.$inferSelect;
 function audit(tx: Tx, actor: Member, entityId: string, action: string, payload: Record<string, unknown>, reason?: string) {
   return tx.insert(activities).values({ actorId: actor.id, entityId, action, payload, reason: reason || null });
 }
+async function addRequestMessage(tx: Tx, actor: Member, requestId: string, body: string, internal: boolean, attachmentIds?: string[]) {
+  const [comment] = await tx.insert(requestComments).values({
+    requestId, authorId: actor.id, body: body || 'Attached files', internal,
+  }).returning();
+  if (attachmentIds?.length) {
+    const files = await tx.update(attachments).set({ commentId: comment.id, draft: false }).where(and(
+      inArray(attachments.id, attachmentIds), eq(attachments.uploadedById, actor.id),
+      eq(attachments.requestId, requestId), eq(attachments.draft, true),
+    )).returning({ id: attachments.id });
+    if (files.length !== attachmentIds.length) throw new AppError("Some files are no longer available. Attach them again and retry.", 409);
+  }
+  return comment;
+}
+
 async function assertEmailFree(tx: Tx, email: string) {
   const [taken] = await tx.select({ id: user.id }).from(user).where(eq(user.email, email));
   if (taken) throw new AppError("A team member with this email already exists.", 409);
@@ -131,9 +145,9 @@ async function replaceProjectMembers(tx: Tx, projectId: string, ids: string[], p
   await tx.delete(projectMembers).where(eq(projectMembers.projectId, projectId));
   if (ids.length) await tx.insert(projectMembers).values(ids.map((userId) => ({ projectId, userId, isPrimary: userId === primaryId })));
 }
-function statusChange(item: ItemRow, next: string, actor: Member, reason?: string): Partial<typeof workItems.$inferInsert> {
+function statusChange(item: ItemRow, next: string, actor: Member, reason?: string, requesterReopen = false): Partial<typeof workItems.$inferInsert> {
   if (next === item.status) return {};
-  const admin = leadsWork(actor);
+  const admin = leadsWork(actor) || requesterReopen;
   const now = new Date();
   if (item.type === "task") {
     // Open work completes in one step: to review for a developer, straight to done for the tech lead.
@@ -336,7 +350,7 @@ function requireQueueAccess(actor: Member, request: typeof techRequests.$inferSe
     throw new AppError("The requester’s team lead must review this ticket first.", 409);
   }
   if (!request.intake || isOrgAdmin(actor)) return;
-  const queue = request.status === "forwarded" ? "tech" : request.intake.queue;
+  const queue = workingTicketQueue(request);
   if (actor.role !== (queue === "product" ? "project_manager" : "tech_lead") || (request.queueOwnerId && request.queueOwnerId !== actor.id)) {
     throw new AppError("This ticket belongs to another queue owner.", 403);
   }
@@ -352,6 +366,32 @@ function requireTechWorkReady(actor: Member, request: typeof techRequests.$infer
   if (request.intake?.queue === "product" && request.status !== "forwarded") {
     throw new AppError("This ticket needs to reach the Tech queue before it can be completed or assigned.", 409);
   }
+}
+
+async function reassignForInput(tx: Tx, actor: Member, request: typeof techRequests.$inferSelect, reason: string, attachmentIds?: string[]) {
+  requireQueueAccess(actor, request);
+  const intake = request.intake;
+  if (!intake || !["new", "forwarded"].includes(request.status) || pendingApprovalDepartment(request)) {
+    throw new AppError("This ticket is not ready to reassign.", 409);
+  }
+  requireReason(reason);
+  const from = workingTicketQueue(request);
+  const to = from === "tech" ? "product" : "tech";
+  const returning = intake.forInput || intake.forProductInput;
+  const owner = to === "tech" ? (await productLead(tx))?.id ?? await queueOwner(tx, "tech") : await queueOwner(tx, "product");
+  if (!owner) throw new AppError(`No ${to === "tech" ? "Tech lead" : "Product manager"} is available for this ticket.`, 409);
+  const now = new Date();
+  await tx.update(techRequests).set({
+    status: to === "tech" && intake.queue === "product" ? "forwarded" : "new",
+    forwardedAt: to === "tech" && intake.queue === "product" ? request.forwardedAt ?? now : null,
+    forwardedById: to === "tech" && intake.queue === "product" ? request.forwardedById ?? actor.id : null,
+    queueOwnerId: owner,
+    intake: { ...intake, forInput: !returning && to === "tech", forProductInput: !returning && to === "product" },
+    updatedAt: now,
+  }).where(eq(techRequests.id, request.id));
+  await addRequestMessage(tx, actor, request.id, reason, true, attachmentIds);
+  await audit(tx, actor, request.id, "tech_request.reassigned", { from, to });
+  return owner;
 }
 
 const STAGE_MESSAGES: Record<TechRequestStatus, string> = {
@@ -626,9 +666,67 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         await audit(tx, actor, request.id, "tech_request.withdrawn", { title: request.title, teamApprovalStatus: request.teamApprovalStatus });
         break;
       }
+      case "followHelpdeskTicket": {
+        const [request] = await tx.select().from(techRequests).where(eq(techRequests.id, action.id)).for("share");
+        if (!request || !(await canSeeRequest(tx, actor, request))) throw new AppError("This ticket was not found.", 404);
+        const follower = { userId: actor.id, requestId: request.id };
+        if (action.follow) await tx.insert(ticketFollowers).values(follower).onConflictDoNothing();
+        else await tx.delete(ticketFollowers).where(and(eq(ticketFollowers.requestId, request.id), eq(ticketFollowers.userId, actor.id)));
+        break;
+      }
+      case "mergeHelpdeskTicket": {
+        if (action.id === action.mainId) throw new AppError("Choose a different ticket.");
+        const tickets = await tx.select().from(techRequests).where(inArray(techRequests.id, [action.id, action.mainId]))
+          .orderBy(techRequests.id).for("update");
+        const source = tickets.find(ticket => ticket.id === action.id);
+        const main = tickets.find(ticket => ticket.id === action.mainId);
+        if (!source || !main || !(await canSeeRequest(tx, actor, source)) || !(await canSeeRequest(tx, actor, main))) {
+          throw new AppError("One of these tickets was not found.", 404);
+        }
+        if (!["new", "forwarded"].includes(source.status) || !["new", "forwarded", "assigned"].includes(main.status)
+          || pendingApprovalDepartment(source) || heldByRequesterTeam(main)) {
+          throw new AppError("Choose two open tickets that have cleared team approval. Assigned work cannot be merged.", 409);
+        }
+        const sameTeam = source.departmentId === main.departmentId;
+        const requesterCanSee = sameTeam;
+        const key = `REQ-${String(main.sequence).padStart(3, "0")}`;
+        const now = new Date();
+        await tx.update(techRequests).set({ status: "declined", duplicateOf: requesterCanSee ? key : "restricted", reviewedAt: now,
+          reviewedById: actor.id, reviewNote: sameTeam ? `Merged into ${key}.` : "Merged into a related ticket.", updatedAt: now })
+          .where(eq(techRequests.id, source.id));
+        const followers = await tx.select({ userId: ticketFollowers.userId }).from(ticketFollowers).where(eq(ticketFollowers.requestId, source.id));
+        await tx.insert(ticketFollowers).values([...new Set([source.requesterId, ...followers.map(row => row.userId)])]
+          .map(userId => ({ userId, requestId: main.id }))).onConflictDoNothing();
+        await audit(tx, actor, source.id, "tech_request.merged", { mainId: main.id, sameTeam });
+        await tell({ kind: "request.duplicate", requestId: source.id, mainKey: sameTeam ? key : undefined });
+        break;
+      }
+      case "reassignHelpdeskTicket": {
+        const request = await openTechRequest(tx, action.id, ["new", "forwarded"]);
+        const owner = await reassignForInput(tx, actor, request, action.reason, action.attachmentIds);
+        await tell({ kind: "request.reassigned", requestId: request.id, owner, reason: action.reason });
+        break;
+      }
+      case "parkProductRequest": {
+        const request = await openTechRequest(tx, action.id, ["new"]);
+        requireQueueAccess(actor, request);
+        if (request.intake?.queue !== "product" || request.intake.category !== "request" || request.productApprovedAt) {
+          throw new AppError("You can only park a Product request during approval.", 409);
+        }
+        const now = new Date();
+        const calendar = await workCalendar(tx);
+        const date = action.month ? `${action.month}-01` : null;
+        if (date && date <= dateKey(now, calendar.timezone)) throw new AppError("Choose a future review month.");
+        await tx.update(techRequests).set({ parkedUntil: date, updatedAt: now }).where(eq(techRequests.id, request.id));
+        await audit(tx, actor, request.id, date ? "tech_request.parked" : "tech_request.unparked", {});
+        break;
+      }
       case "approveProductRequest": {
         const request = await openTechRequest(tx, action.id, ["new"]);
         requireQueueAccess(actor, request);
+        if (request.parkedUntil && request.parkedUntil > dateKey(new Date(), (await workCalendar(tx)).timezone)) {
+          throw new AppError("Bring this request back to approval before approving it.", 409);
+        }
         if (request.intake?.queue !== "product" || request.intake.category !== "request" || request.productApprovedAt) {
           throw new AppError("This ticket is not waiting for Product approval.", 409);
         }
@@ -675,17 +773,45 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         const request = await openTechRequest(tx, action.id, ["new", "forwarded"]);
         requireQueueAccess(actor, request);
         if (request.intake?.category !== "query") throw new AppError("Only queries can be answered.", 409);
-        const [comment] = await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.body, internal: false }).returning();
-        await tx.update(techRequests).set({ status: "answered", updatedAt: new Date() }).where(eq(techRequests.id, request.id));
+        const comment = await addRequestMessage(tx, actor, request.id, action.body, false, action.attachmentIds);
+        await tx.update(techRequests).set({ status: "answered", resolvedAt: new Date(), updatedAt: new Date(), conversation: { ...request.conversation, waiting: undefined } }).where(eq(techRequests.id, request.id));
         await audit(tx, actor, request.id, "tech_request.answered", {});
-        await tell({ kind: "request.commented", requestId: request.id, commentId: comment.id });
+        await tell({ kind: "request.resolved", requestId: request.id, commentId: comment.id });
         break;
       }
       case "respondToAnswer": {
+        // Item updates lock the work item before its source ticket. Use the same order when reopening.
+        const [origin] = await tx.select({ itemId: techRequests.itemId }).from(techRequests)
+          .where(and(eq(techRequests.id, action.id), eq(techRequests.requesterId, actor.id)));
+        const [item] = origin?.itemId && !action.accepted
+          ? await tx.select().from(workItems).where(eq(workItems.id, origin.itemId)).for("update") : [];
         const request = await openTechRequest(tx, action.id, ["answered"], actor.id);
-        await tx.update(techRequests).set({ status: action.accepted ? "closed" : request.intake?.forInput ? "forwarded" : "new", updatedAt: new Date() }).where(eq(techRequests.id, request.id));
+        const now = new Date();
+        if (!request.resolvedAt || now.getTime() - request.resolvedAt.getTime() >= 48 * 60 * 60 * 1000) {
+          throw new AppError("The 48-hour review window has ended. Raise a new ticket if you still need help.", 409);
+        }
+        if (!action.accepted) {
+          if (!action.reason || !action.note) throw new AppError("Pick a reason and explain what is still wrong.");
+          await addRequestMessage(tx, actor, request.id, `${action.reason} — ${action.note}`, false, action.attachmentIds);
+          if (request.itemId) {
+            if (!item || request.itemId !== item.id || !["done", "verified"].includes(item.status)) {
+              throw new AppError("The work state changed. Reload the ticket and try again.", 409);
+            }
+            await assertProject(tx, item.projectId);
+            await assertAssignee(tx, item.assigneeId);
+            await assertProjectOwner(tx, item.projectId, item.assigneeId);
+            const change = statusChange(item, item.type === "bug" ? "open" : "in_progress", actor, action.note, true);
+            await tx.update(workItems).set({ ...change, status: "in_progress", updatedAt: now }).where(eq(workItems.id, item.id));
+            await audit(tx, actor, item.id, `${item.type}.reopened`, { from: item.status, to: "in_progress" }, action.note);
+          }
+        }
+        await tx.update(techRequests).set({
+          status: action.accepted ? "closed" : item ? "assigned" : request.forwardedAt ? "forwarded" : "new",
+          reviewedAt: item ? now : null,
+          resolvedAt: action.accepted ? request.resolvedAt : null, updatedAt: now,
+        }).where(eq(techRequests.id, request.id));
         await audit(tx, actor, request.id, action.accepted ? "tech_request.closed" : "tech_request.reopened", {});
-        if (!action.accepted) await tell({ kind: "request.created", requestId: request.id });
+        if (!action.accepted) await tell({ kind: "request.reopened", requestId: request.id });
         break;
       }
       case "rerouteTicket": {
@@ -738,7 +864,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         }).where(eq(techRequests.id, request.id));
         // A note for the tech lead stays on the tech side.
         const note = action.note?.trim();
-        if (note) await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: note, internal: true });
+        if (note || action.attachmentIds?.length) await addRequestMessage(tx, actor, request.id, note ?? "", true, action.attachmentIds);
         await audit(tx, actor, request.id, "tech_request.forwarded", { owner: lead?.name, ...(priority.priority ? { priorityFrom: request.priority, priorityTo: priority.priority } : {}) }, note);
         await tell({ kind: "request.forwarded", requestId: request.id, note });
         break;
@@ -756,7 +882,7 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
           queueOwnerId: sender?.id ?? await queueOwner(tx, "product"),
           ...(request.intake?.forInput ? { intake: { ...request.intake, forInput: false } } : {}),
         }).where(eq(techRequests.id, request.id));
-        await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.reason, internal: true });
+        await addRequestMessage(tx, actor, request.id, action.reason, true, action.attachmentIds);
         await audit(tx, actor, request.id, "tech_request.returned", { forwardedById: request.forwardedById }, action.reason);
         await tell({ kind: "request.returned", requestId: request.id, reason: action.reason });
         break;
@@ -780,29 +906,120 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
       case "completeTechRequest": {
         const request = await openTechRequest(tx, action.id, ["new", "forwarded"]);
         requireTechWorkReady(actor, request);
-        await tx.update(techRequests).set({ status: "closed", updatedAt: new Date() }).where(eq(techRequests.id, request.id));
+        const review = request.intake?.queue === "tech" && !request.intake.fromProduct;
+        const now = new Date();
+        await tx.update(techRequests).set({ status: review ? "answered" : "closed", resolvedAt: review ? now : null, updatedAt: now,
+          conversation: { ...request.conversation, waiting: undefined } })
+          .where(eq(techRequests.id, request.id));
         await audit(tx, actor, request.id, "tech_request.completed", {});
-        await tell({ kind: "request.done", requestId: request.id });
+        await tell({ kind: review ? "request.resolved" : "request.done", requestId: request.id });
+        break;
+      }
+      case "raiseRequestAgain": {
+        const original = await openTechRequest(tx, action.id, ["declined", "closed"], actor.id);
+        if (!original.intake) throw new AppError("Raise a new ticket with the details of this request.");
+        if (original.raisedAgainAs || (original.invalid && original.raisedAgainFrom)) {
+          throw new AppError("This ticket cannot be raised again.", 409);
+        }
+        const profile = await savedRequester(tx, actor);
+        if (profile.departmentId !== original.departmentId) throw new AppError("Raise a new ticket for your current team.", 409);
+        const config = await helpdeskSettings(tx);
+        const type = activeTicketType(config, original.intake.key);
+        const key = `REQ-${String(original.sequence).padStart(3, "0")}`;
+        const pending = !profile.isTeamLead;
+        const [copy] = await tx.insert(techRequests).values({
+          requesterId: actor.id, departmentId: original.departmentId, title: action.title ?? original.title,
+          description: `${action.description ?? original.description}\n\nWhat's new: ${action.note}`, category: original.category,
+          tool: original.tool, toolId: original.toolId, priority: original.priority,
+          intake: { ...original.intake, ...type, forInput: false, queue: pending ? "product" : type.queue, linkedTicket: key },
+          teamApprovalStatus: pending ? "pending" : null, queueOwnerId: pending ? null : await queueOwner(tx, type.queue),
+          approvalDepartmentId: original.approvalDepartmentId, raisedAgainFrom: key,
+        }).returning();
+        const newKey = `REQ-${String(copy.sequence).padStart(3, "0")}`;
+        await tx.update(techRequests).set({ raisedAgainAs: newKey }).where(eq(techRequests.id, original.id));
+        await audit(tx, actor, original.id, "tech_request.raised_again", {});
+        await audit(tx, actor, copy.id, "tech_request.created", { linkedTicket: key });
+        await tell({ kind: "request.created", requestId: copy.id });
         break;
       }
       case "declineTechRequest": {
         const request = await openTechRequest(tx, action.id, openStages(actor));
         requireQueueAccess(actor, request);
-        if (request.intake?.category === "query") throw new AppError("Answer the query or change its ticket type.", 409);
         const now = new Date();
-        await tx.update(techRequests).set({ status: "declined", reviewedById: actor.id, reviewedAt: now, reviewNote: action.reason, updatedAt: now }).where(eq(techRequests.id, request.id));
-        await audit(tx, actor, request.id, "tech_request.declined", { by: actor.role }, action.reason);
-        await tell({ kind: "request.declined", requestId: request.id, reason: action.reason });
+        const stage = request.intake?.category === "query" ? "Query"
+          : request.status === "forwarded" || request.intake?.queue === "tech" ? "Tech" : !request.productApprovedAt ? "Approval"
+            : request.planShared ? "Discussion" : "Ideation";
+        await tx.update(techRequests).set({ status: "declined", invalid: !!action.invalid, reviewedById: actor.id, reviewedAt: now, reviewNote: action.reason, updatedAt: now }).where(eq(techRequests.id, request.id));
+        await audit(tx, actor, request.id, action.invalid ? "tech_request.invalid" : "tech_request.declined", { by: actor.role, stage }, action.reason);
+        await tell({ kind: action.invalid ? "request.invalid" : "request.declined", requestId: request.id, reason: action.reason });
         break;
       }
       case "addRequestComment": {
-        const [request] = await tx.select().from(techRequests).where(eq(techRequests.id, action.requestId)).for("share");
+        const [request] = await tx.select().from(techRequests).where(eq(techRequests.id, action.requestId)).for("update");
         if (!request || !(await canSeeRequest(tx, actor, request))) throw new AppError("This request was not found.", 404);
-        if (action.internal && actor.role === "requester") throw new AppError("Your comments are for everyone on the request.", 403);
-        const [comment] = await tx.insert(requestComments).values({ requestId: request.id, authorId: actor.id, body: action.body, internal: !!action.internal }).returning();
-        await tx.update(techRequests).set({ updatedAt: new Date() }).where(eq(techRequests.id, request.id));
-        await audit(tx, actor, request.id, "tech_request.commented", { commentId: comment.id, internal: comment.internal });
-        await tell({ kind: "request.commented", requestId: request.id, commentId: comment.id });
+        const mode = action.mode ?? (action.internal ? "internal" : "reply");
+        if (action.assign) {
+          if (!["reply", "internal"].includes(mode) || action.review) throw new AppError("Use a handover note to reassign this ticket.");
+          const owner = await reassignForInput(tx, actor, request, action.body, action.attachmentIds);
+          await tell({ kind: "request.reassigned", requestId: request.id, owner, reason: action.body });
+          break;
+        }
+        const internal = mode === "internal";
+        if (internal && actor.role === "requester") throw new AppError("Your comments are for everyone on the request.", 403);
+
+        const now = new Date();
+        const conversation = { ...request.conversation };
+        if (mode === "info" || mode === "approval") {
+          if (!["new", "forwarded", "assigned"].includes(request.status)) throw new AppError("This ticket is no longer open for review.", 409);
+          requireQueueAccess(actor, request);
+          if (!["project_manager", "tech_lead", "admin"].includes(actor.role)) throw new AppError("Only Product or Tech can send this message.", 403);
+          if (!action.body) throw new AppError("Write a message for the requester.");
+          if (mode === "approval" && !action.attachmentIds?.length) throw new AppError("Attach at least one file for approval.");
+          if (mode === "info" && conversation.waiting) throw new AppError("This ticket is already waiting for more information.", 409);
+        }
+        if (action.review) {
+          if (mode !== "reply" || actor.id !== request.requesterId) throw new AppError("Only the requester can review these files.", 403);
+          if (conversation.approval?.state !== "waiting" || conversation.approval.messageId !== action.review.messageId) {
+            throw new AppError("This approval is no longer waiting. Open the latest files and try again.", 409);
+          }
+          if (!action.review.approved && !action.body) throw new AppError("Tell the team what needs to change.");
+        }
+
+        const body = action.review?.approved ? "Approved the shared files." : action.body;
+        const comment = await addRequestMessage(tx, actor, request.id, body, internal, action.attachmentIds);
+        if (mode === "info") {
+          const calendar = await workCalendar(tx);
+          const minutes = (time: string) => {
+            const [hour, minute] = time.split(":").map(Number);
+            return hour * 60 + minute;
+          };
+          const hours = (minutes(calendar.workdayEnd) - minutes(calendar.workdayStart)) / 60;
+          conversation.waiting = { messageId: comment.id, reminderAt: addWorkingHours(now, hours, calendar).toISOString() };
+          await audit(tx, actor, request.id, "tech_request.info_requested", {});
+        } else if (mode === "approval") {
+          conversation.approval = { messageId: comment.id, state: "waiting" };
+          await audit(tx, actor, request.id, "tech_request.files_shared", {});
+        } else if (mode === "reply" && actor.id === request.requesterId && conversation.waiting) {
+          delete conversation.waiting;
+          await audit(tx, actor, request.id, "tech_request.info_received", {});
+        }
+        if (action.review) {
+          conversation.approval = { messageId: action.review.messageId, state: action.review.approved ? "approved" : "changes", responseId: comment.id };
+          await audit(tx, actor, request.id, "tech_request.files_reviewed", { approved: action.review.approved });
+        }
+        await tx.update(techRequests).set({ conversation, updatedAt: now }).where(eq(techRequests.id, request.id));
+        await audit(tx, actor, request.id, "tech_request.commented", { commentId: comment.id, internal });
+        const mentionIds = [...new Set(action.mentions)].filter(id => id !== actor.id);
+        const participants = mentionIds.length ? await tx.selectDistinct({ id: requestComments.authorId }).from(requestComments)
+          .where(and(eq(requestComments.requestId, request.id), inArray(requestComments.authorId, mentionIds),
+            actor.role === "requester" ? eq(requestComments.internal, false) : undefined)) : [];
+        const allowedMentions = new Set([request.requesterId, request.queueOwnerId, ...participants.map(person => person.id)]);
+        if (request.itemId && mentionIds.length) {
+          const [work] = await tx.select({ assigneeId: workItems.assigneeId }).from(workItems).where(eq(workItems.id, request.itemId));
+          if (work) allowedMentions.add(work.assigneeId);
+        }
+        await tell({ kind: "request.commented", requestId: request.id, commentId: comment.id, mode,
+          mentions: mentionIds.filter(id => allowedMentions.has(id) && (!internal || id !== request.requesterId)) });
         break;
       }
       case "savePlan":
@@ -857,11 +1074,16 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
         break;
       }
       case "deleteRequestComment": {
-        const [comment] = await tx.select().from(requestComments).where(eq(requestComments.id, action.id)).for("update");
-        const [request] = comment ? await tx.select().from(techRequests).where(eq(techRequests.id, comment.requestId)) : [];
+        const [comment] = await tx.select().from(requestComments).where(eq(requestComments.id, action.id));
+        const [request] = comment ? await tx.select().from(techRequests).where(eq(techRequests.id, comment.requestId)).for("update") : [];
         if (!comment || !request || !(await canSeeRequest(tx, actor, request)) || (comment.internal && actor.role === "requester")) throw new AppError("This comment was not found.", 404);
         // People remove their own words. The tech lead can also remove anything posted by mistake.
         if (comment.authorId !== actor.id && !leadsWork(actor)) throw new AppError("You can remove only your own comments.", 403);
+        if (request.conversation?.waiting?.messageId === comment.id || request.conversation?.approval?.messageId === comment.id) {
+          throw new AppError("This message records a request for information or approval and must stay in the conversation.", 409);
+        }
+        const files = await tx.select({ objectKey: attachments.objectKey }).from(attachments).where(eq(attachments.commentId, comment.id));
+        removedObjects.push(...files.map(file => file.objectKey));
         await tx.delete(requestComments).where(eq(requestComments.id, comment.id));
         await audit(tx, actor, request.id, "tech_request.comment_removed", { commentId: comment.id, authorId: comment.authorId });
         break;
@@ -978,10 +1200,24 @@ export async function executeAction(actor: Member, action: DataAction): Promise<
               extraDaysOff: new Set(leaveRows.filter((leave) => leave.type === "full_day").map((leave) => leave.date)),
             }).toFixed(2));
           }
-          // A finished ticket or a verified bug finishes the request it came from. Its requester hears about it.
-          if (nextStatus === "done" || nextStatus === "verified") {
-            const [origin] = await tx.select({ id: techRequests.id }).from(techRequests).where(eq(techRequests.itemId, item.id));
-            if (origin) await tell({ kind: "request.done", requestId: origin.id });
+          // A finished Tech request or verified complaint enters the requester's review window.
+          if (nextStatus === "done" || nextStatus === "verified" || reopening) {
+            const [origin] = await tx.select().from(techRequests).where(eq(techRequests.itemId, item.id)).for("update");
+            if (origin) {
+              const review = origin.intake?.queue === "tech" && !origin.intake.fromProduct;
+              const now = new Date();
+              if (reopening && origin.resolvedAt) {
+                await tx.update(techRequests).set({ status: "assigned", resolvedAt: null, reviewedAt: now, updatedAt: now })
+                  .where(eq(techRequests.id, origin.id));
+              } else if (!reopening) {
+                if (review) {
+                  await tx.update(techRequests).set({ status: "answered", resolvedAt: now, reviewedAt: null, updatedAt: now,
+                    conversation: { ...origin.conversation, waiting: undefined } }).where(eq(techRequests.id, origin.id));
+                  await audit(tx, actor, origin.id, "tech_request.completed", {});
+                }
+                await tell({ kind: review ? "request.resolved" : "request.done", requestId: origin.id });
+              }
+            }
           }
           await audit(tx, actor, item.id, event, {
             from: item.status, to: nextStatus,

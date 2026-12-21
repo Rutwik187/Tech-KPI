@@ -24,6 +24,12 @@ export const ticketCategories = {
 };
 export type TicketCategory = keyof typeof ticketCategories;
 export type TicketQueue = 'product' | 'tech';
+
+export function workingTicketQueue(request: Pick<TechRequest, 'intake' | 'status'>): TicketQueue {
+  if (request.intake?.forProductInput) return 'product';
+  if (request.status === 'forwarded' || request.status === 'assigned') return 'tech';
+  return request.intake?.queue ?? 'product';
+}
 export interface HelpdeskTool {
   id: string;
   name: string;
@@ -61,7 +67,24 @@ export interface TicketType {
   help: string;
   queue: TicketQueue;
   active: boolean;
+  firstReplyHours?: number;
+  resolutionHours?: number;
 }
+export function ticketTargets(ticket: Pick<TechRequest, 'intake' | 'priority'>, settings: Settings) {
+  const type = ticket.intake;
+  if (type?.category === 'complaint') {
+    const critical = ticket.priority === 'urgent' || type.form?.answers.impact === 'Fully blocked';
+    const minutes = (time: string) => {
+      const [hour, minute] = time.split(':').map(Number);
+      return hour * 60 + minute;
+    };
+    const workdayHours = (minutes(settings.workdayEnd) - minutes(settings.workdayStart)) / 60;
+    return { firstReply: type.firstReplyHours ?? (critical ? 1 : workdayHours), resolution: type.resolutionHours ?? (critical ? settings.criticalTargetHours : settings.normalTargetHours) };
+  }
+  const direct = type?.category === 'query' || (type?.category === 'request' && type.queue === 'tech');
+  return { firstReply: type?.firstReplyHours, resolution: type?.resolutionHours ?? (direct ? 24 : undefined) };
+}
+
 export const defaultTicketTypes: TicketType[] = [
   { key: 'q_howto', category: 'query', label: 'How to use a tool', help: 'Ask how to do something in a tool.', queue: 'product', active: true },
   { key: 'q_data', category: 'query', label: 'Data or number question', help: 'Ask what a number means or how it was calculated.', queue: 'product', active: true },

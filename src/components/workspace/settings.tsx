@@ -99,6 +99,10 @@ export function SettingsPage({ data, mutate, busy, onHoliday }: { data: Dashboar
                 <FormField>Queue<FormSelect value={type.queue} onValueChange={value => updateType(type.key, { queue: value as TicketType['queue'] })}>
                   <option value="product">Product</option><option value="tech">Tech</option>
                 </FormSelect></FormField>
+                <FormField>First reply target in working hours<Input type="number" min="0.25" max="720" step="0.25"
+                  placeholder="Default target" value={type.firstReplyHours ?? ''} onChange={event => updateType(type.key, { firstReplyHours: event.target.value ? Number(event.target.value) : undefined })} /></FormField>
+                <FormField>Resolution target in working hours<Input type="number" min="0.25" max="720" step="0.25"
+                  placeholder="Default target" value={type.resolutionHours ?? ''} onChange={event => updateType(type.key, { resolutionHours: event.target.value ? Number(event.target.value) : undefined })} /></FormField>
                 <label className="flex items-center gap-2"><input type="checkbox" checked={type.active} onChange={event => updateType(type.key, { active: event.target.checked })} /> Available when raising tickets</label>
               </FieldGroup>
             </details>)}
