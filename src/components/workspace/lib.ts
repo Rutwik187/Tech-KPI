@@ -1,5 +1,5 @@
 import { canFastTrackChange, hidePersonalAnswers, needsCostApproval, ticketFields, ticketWorkDescription, validateTicketAnswers, type TicketAnswers } from '@/lib/helpdesk-form';
-import { productIntake, type ProductTask, catalogueToolForProject, heldByRequesterTeam, legacyCategory, legacyTicketTypes, needsDepartmentReview, pendingApprovalDepartment, ticketTypes } from '@/lib/helpdesk';
+import { productIntake, type ProductTask, catalogueToolForProject, heldByRequesterTeam, legacyCategory, legacyTicketTypes, needsDepartmentReview, pendingApprovalDepartment, ticketTypes, workingTicketQueue } from '@/lib/helpdesk';
 import type { BugStatus, DashboardData, Department, DueDateRequest, Holiday, Leave, Member, Project, RequestCategory, RequestEvent, RequestPlan, RequestWork, Role, Settings, TaskStatus, TechRequest, TicketRequest, WorkItem } from '@/lib/types';
 import { ADHOC_PROJECT_ID } from '@/lib/project-defaults';
 import { can, isOrgAdmin, isTechTeam, leadsWork, manageableRoles, refusal, aRole, ROLE_NAMES } from '@/lib/permissions';
@@ -153,7 +153,7 @@ export function requestWork(data: DashboardData, request: TechRequest): RequestW
 export function requestStage(data: DashboardData, request: TechRequest): RequestStage {
   // With no project manager in the workspace, a new request waits for the tech lead, so it never sits with nobody.
   if (pendingApprovalDepartment(request)) return 'waiting_approval';
-  if (request.status === 'new') return (request.intake ? request.intake.queue === 'tech' : data.noProjectManager) ? 'with_lead' : 'with_pm';
+  if (request.status === 'new') return (request.intake ? workingTicketQueue(request) === 'tech' : data.noProjectManager) ? 'with_lead' : 'with_pm';
   if (request.status === 'answered') return 'answered';
   if (request.status === 'closed') return request.intake?.category === 'query' ? 'closed' : 'done';
   if (request.status === 'forwarded') return 'with_lead';
@@ -173,22 +173,22 @@ export function requestPermissions(data: DashboardData, request: TechRequest) {
   const me = data.currentUser;
   const lead = can(me, 'requests.assign'), manager = me.role === 'project_manager';
   if (request.intake) {
-    const withTech = request.status === 'forwarded' || request.intake.queue === 'tech';
+    const withTech = workingTicketQueue(request) === 'tech';
     const owner = !heldByRequesterTeam(request) && (isOrgAdmin(me) || ((withTech ? me.role === 'tech_lead' : manager) && (!request.queueOwnerId || request.queueOwnerId === me.id)));
     const fresh = request.status === 'new';
     const review = owner && (fresh || request.status === 'forwarded');
     const approvalDepartment = pendingApprovalDepartment(request);
-    const productRequest = request.intake.category === 'request' && !withTech && !request.intake.fromProduct;
+    const productRequest = request.intake.category === 'request' && !withTech && !request.intake.fromProduct && !request.intake.forProductInput;
     const query = request.intake.category === 'query';
     const requester = me.role === 'requester' && request.requesterId === me.id;
     return {
       departmentApproval: !!approvalDepartment && (isOrgAdmin(me) || (can(me, 'department.lead') && me.departmentId === approvalDepartment && me.id !== request.requesterId)),
-      edit: review, decline: review && !query, reroute: review,
+      edit: review, decline: review, reroute: review,
       approve: owner && fresh && productRequest && !request.productApprovedAt,
-      forInput: manager && owner && fresh && !withTech && !request.intake.fromProduct && (query || (productRequest && (!request.productApprovedAt || !request.sharedPlan?.confirmedAt))),
+      forInput: manager && owner && fresh && !withTech && !request.intake.fromProduct && !request.intake.forProductInput && (query || (productRequest && (!request.productApprovedAt || !request.sharedPlan?.confirmedAt))),
       answer: review && query,
       respond: requester && request.status === 'answered',
-      forward: owner && fresh && !withTech && !query && (!productRequest || !!request.productApprovedAt && !!request.sharedPlan?.confirmedAt),
+      forward: owner && fresh && !withTech && !query && !request.intake.forProductInput && (!productRequest || !!request.productApprovedAt && !!request.sharedPlan?.confirmedAt),
       assign: review && withTech && !query && !approvalDepartment && !request.intake.forInput, sendBack: owner && request.status === 'forwarded',
       plan: owner && fresh && productRequest && !!request.productApprovedAt,
       confirmPlan: requester && fresh && !!request.sharedPlan && !request.sharedPlan.confirmedAt,
@@ -376,17 +376,22 @@ export type Mutation =
   | { action: 'updateTechRequest'; id: string; patch: Partial<TechRequestInput>; answers?: TicketAnswers }
   | { action: 'withdrawTechRequest'; id: string }
   | { action: 'editTechRequest'; id: string; patch: Partial<TechRequestInput>; answers?: TicketAnswers }
-  | { action: 'forwardTechRequest'; id: string; forInput?: boolean; priority?: TechRequest['priority']; note?: string }
+  | { action: 'forwardTechRequest'; attachmentIds?: string[]; id: string; forInput?: boolean; priority?: TechRequest['priority']; note?: string }
+  | { action: 'followHelpdeskTicket'; id: string; follow: boolean }
+  | { action: 'mergeHelpdeskTicket'; id: string; mainId: string }
+  | { action: 'reassignHelpdeskTicket'; id: string; reason: string; attachmentIds?: string[] }
+  | { action: 'parkProductRequest'; id: string; month: string | null }
   | { action: 'approveProductRequest'; id: string; note: string; smallChange?: boolean; costApproved?: boolean; priority?: TechRequest['priority'] }
   | { action: 'decideDepartmentApproval'; id: string; approved: boolean; reason?: string }
-  | { action: 'answerQuery'; id: string; body: string }
-  | { action: 'respondToAnswer'; id: string; accepted: boolean }
+  | { action: 'answerQuery'; attachmentIds?: string[]; id: string; body: string }
+  | { action: 'respondToAnswer'; id: string; accepted: boolean; reason?: string; note?: string; attachmentIds?: string[] }
   | { action: 'rerouteTicket'; id: string; subtype: string; reason: string }
-  | { action: 'returnTechRequest'; id: string; reason: string }
+  | { action: 'returnTechRequest'; attachmentIds?: string[]; id: string; reason: string }
   | ({ action: 'assignTechRequest' } & AssignRequestInput)
   | { action: 'completeTechRequest'; id: string }
-  | { action: 'declineTechRequest'; id: string; reason: string }
-  | { action: 'addRequestComment'; requestId: string; body: string; internal?: boolean }
+  | { action: 'raiseRequestAgain'; id: string; note: string; title?: string; description?: string }
+  | { action: 'declineTechRequest'; id: string; reason: string; invalid?: boolean }
+  | { action: 'addRequestComment'; attachmentIds?: string[]; requestId: string; body: string; internal?: boolean; mode?: import('@/lib/types').RequestMessageMode; review?: { messageId: string; approved: boolean }; assign?: boolean; mentions?: string[] }
   | { action: 'savePlan'; id: string; plan: RequestPlan }
   | { action: 'sharePlan'; id: string; plan: RequestPlan; message?: string }
   | { action: 'confirmPlan'; id: string; version: number }
@@ -411,7 +416,7 @@ export type ModalState =
   | { type: 'requestAction'; kind: RequestActionKind; request: TechRequest }
   | null;
 /** The forms a request opens: forward to the tech lead, assign to a developer, decline, send back to a project manager, or edit. */
-export type RequestActionKind = 'forward' | 'assign' | 'decline' | 'sendBack' | 'edit' | 'approve' | 'answer' | 'reroute' | 'departmentDecline';
+export type RequestActionKind = 'forward' | 'assign' | 'decline' | 'sendBack' | 'edit' | 'approve' | 'answer' | 'reroute' | 'departmentDecline' | 'park' | 'reopen' | 'invalid' | 'raiseAgain' | 'reassign' | 'merge';
 /** What more hours do to a ticket: they join the estimate, and the due date moves by them. The server applies the same rule. */
 export function ticketExtension(data: DashboardData, item: WorkItem, hours: number, now = new Date()) {
   return {
@@ -780,10 +785,10 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
         if (!fields.tool && (intake.category === 'complaint' || ['q_howto', 'q_data', 'r_feature', 'r_change', 'r_access_tool', 'r_access_planner', 'r_data'].includes(intake.key))) {
           throw new Error('Choose the project or tool for this ticket.');
         }
-        const form = mutation.subtype ? validateTicketAnswers(ticketFields(intake, fields.tool, activeDepartments(next).map(team => team.name)), mutation.answers ?? {}) : null;
+        const form = mutation.subtype ? validateTicketAnswers(ticketFields(intake, fields.tool, activeDepartments(next).map(team => team.name), tool?.accessLevels), mutation.answers ?? {}) : null;
         if (form?.error) throw new Error(form.error);
         intake = { ...intake, queue: memberRequest ? 'product' : intake.queue,
-          ...(form ? { form: { subtype: intake.key, category: intake.category, answers: form.answers } } : {}) };
+          ...(form ? { form: { subtype: intake.key, category: intake.category, answers: form.answers, ...(tool?.accessLevels?.length ? { accessLevels: tool.accessLevels } : {}) } } : {}) };
         fields.tool = (fields.tool || String(form?.answers.toolName ?? '')).slice(0, 120);
         fields.category = legacyCategory(intake);
       }
@@ -812,7 +817,7 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
         const original = intake.form;
         const names = activeDepartments(next).map(team => team.name);
         if (typeof original.answers.department === 'string') names.push(original.answers.department);
-        const result = validateTicketAnswers(ticketFields({ key: original.subtype, category: original.category }, request.tool, names), mutation.answers);
+        const result = validateTicketAnswers(ticketFields({ key: original.subtype, category: original.category }, request.tool, names, original.accessLevels), mutation.answers);
         if (result.error) throw new Error(result.error);
         request.intake = { ...intake, form: { ...original, answers: result.answers } };
         if (original.subtype === 'r_tool') request.tool = String(result.answers.toolName ?? '');
@@ -827,6 +832,13 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
       const request = reviewable(mutation.id);
       if (!requestPermissions({ ...next, currentUser: actor }, request).change) throw new Error(stageMessage(request));
       next.techRequests = next.techRequests.filter(r => r.id !== request.id);
+      break;
+    }
+    case 'parkProductRequest': {
+      const request = reviewable(mutation.id);
+      if (!requestPermissions({ ...next, currentUser: actor }, request).approve) throw new Error('This ticket is no longer in Product approval.');
+      request.parkedUntil = mutation.month ? `${mutation.month}-01` : null;
+      step(request, mutation.month ? 'tech_request.parked' : 'tech_request.unparked');
       break;
     }
     case 'approveProductRequest':
@@ -931,7 +943,7 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
     case 'declineTechRequest': {
       const request = reviewable(mutation.id);
       if (!requestPermissions({ ...next, currentUser: actor }, request).decline) throw new Error(stageMessage(request));
-      Object.assign(request, { status: 'declined', reviewedById: actor.id, reviewedAt: now, reviewNote: mutation.reason, updatedAt: now });
+      Object.assign(request, { status: 'declined', invalid: !!mutation.invalid, reviewedById: actor.id, reviewedAt: now, reviewNote: mutation.reason, updatedAt: now });
       step(request, 'tech_request.declined', { by: actor.role }, mutation.reason);
       break;
     }
@@ -946,10 +958,11 @@ export function mutateDemo(data: DashboardData, mutation: Mutation, actor: Membe
     case 'addRequestComment': {
       const request = next.techRequests.find(r => r.id === mutation.requestId);
       if (!request) throw new Error('This request was not found.');
-      if (mutation.internal && actor.role === 'requester') throw new Error('Your comments are for everyone on the request.');
+      const internal = mutation.mode === 'internal' || !!mutation.internal;
+      if (internal && actor.role === 'requester') throw new Error('Your comments are for everyone on the request.');
       const body = mutation.body.trim();
       if (!body) throw new Error('Write a comment first.');
-      comment(request, body, !!mutation.internal);
+      comment(request, body, internal);
       request.updatedAt = now;
       break;
     }

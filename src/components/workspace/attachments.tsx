@@ -33,13 +33,16 @@ const SMALL_ENOUGH_FOR_THE_APP = 4 * 1024 * 1024;
 type OnProgress = (fraction: number) => void;
 
 /** The older path: the file goes through the app. The hosting limits this to a few megabytes. */
-async function sendThroughApp(target: AttachmentTarget, file: File): Promise<Attachment[]> {
+type UploadResult = { attachments?: Attachment[]; attachmentId?: string };
+
+async function sendThroughApp(target: AttachmentTarget, file: File, draft: boolean): Promise<UploadResult> {
   const form = new FormData();
   if ('itemId' in target) form.append('itemId', target.itemId); else form.append('requestId', target.requestId);
   form.append('file', file);
+  if (draft) form.append('draft', 'true');
   const response = await fetch('/api/attachments', { method: 'POST', body: form });
   if (!response.ok) throw new Error(await failure(response, file));
-  return (await response.json()).attachments ?? [];
+  return response.json();
 }
 
 /** Sends the file to its upload link and reports progress. Resolves true when storage accepted it. */
@@ -61,18 +64,18 @@ function putWithProgress(url: string, contentType: string, file: File, onProgres
  * The app checks the file and returns a short-lived upload link. The browser sends the file straight to private storage,
  * then the app checks it arrived and lists it. If the direct upload cannot run, a small file goes through the app instead.
  */
-async function sendFile(target: AttachmentTarget, file: File, onProgress?: OnProgress): Promise<Attachment[]> {
-  const call = (body: Record<string, unknown>) => fetch('/api/attachments', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...target, ...body }) });
+async function sendFile(target: AttachmentTarget, file: File, onProgress?: OnProgress, draft = false): Promise<UploadResult> {
+  const call = (body: Record<string, unknown>) => fetch('/api/attachments', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...target, ...body, ...(draft ? { draft } : {}) }) });
   const start = await call({ step: 'start', name: file.name, size: file.size, type: file.type });
   if (!start.ok) throw new Error(await failure(start, file));
   const { attachmentId, uploadUrl, contentType } = await start.json() as { attachmentId: string; uploadUrl: string; contentType: string };
   if (!await putWithProgress(uploadUrl, contentType, file, onProgress)) {
-    if (file.size <= SMALL_ENOUGH_FOR_THE_APP) return sendThroughApp(target, file);
+    if (file.size <= SMALL_ENOUGH_FOR_THE_APP) return sendThroughApp(target, file, draft);
     throw new Error(`Could not upload ${file.name}. Check your connection and try again.`);
   }
   const finish = await call({ step: 'finish', attachmentId, name: file.name });
   if (!finish.ok) throw new Error(await failure(finish, file));
-  return (await finish.json()).attachments ?? [];
+  return finish.json();
 }
 
 /**
@@ -85,7 +88,7 @@ export async function uploadFiles(target: AttachmentTarget, files: File[], onEac
     const problem = attachmentProblem(file);
     if (problem) { toast.error(problem); continue; }
     try {
-      const list = await sendFile(target, file, fraction => onProgress?.(file, fraction));
+      const { attachments: list = [] } = await sendFile(target, file, fraction => onProgress?.(file, fraction));
       attached++;
       onEach?.(list);
     } catch (error) { toast.error(error instanceof Error ? error.message : `Could not attach ${file.name}.`); }
@@ -214,26 +217,72 @@ export function AttachmentPanel({ data, target, canUpload = true, title = 'Attac
   </section>;
 }
 
+/** Keep uploaded files private until the message and its files are saved in one transaction. */
+export function useMessageFiles(requestId: string) {
+  const [files, setFiles] = useState<File[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const sending = useRef(false);
+  async function send(save: (attachmentIds?: string[]) => Promise<boolean>) {
+    if (sending.current) return false;
+    sending.current = true;
+    const ids: string[] = [];
+    let saved = false;
+    try {
+      if (files.length) setUploading(true);
+      for (const file of files) {
+        const { attachmentId } = await sendFile({ requestId }, file, undefined, true);
+        if (!attachmentId) throw new Error(`Could not attach ${file.name}. Please try again.`);
+        ids.push(attachmentId);
+      }
+      saved = await save(ids.length ? ids : undefined);
+      if (saved) setFiles([]);
+      return saved;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not send the files. Please try again.');
+      return false;
+    } finally {
+      if (!saved) {
+        await Promise.allSettled(ids.map(id => fetch(`/api/attachments?id=${id}&draft=1`, { method: 'DELETE' })));
+      }
+      setUploading(false);
+      sending.current = false;
+    }
+  }
+  return { files, setFiles, uploading, send };
+}
+
 /** Files chosen in a form, before the record they belong to exists. They upload once it is saved. */
-export function FilePicker({ files, onChange, disabled }: { files: File[]; onChange: (files: File[]) => void; disabled?: boolean }) {
+export function FilePicker({ files, onChange, disabled, children }: {
+  files: File[]; onChange: (files: File[]) => void; disabled?: boolean; children?: ReactNode;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   // A preview of each chosen image, so people see what they are about to send. The links are freed when the list changes.
   const thumbs = useMemo(() => files.map(file => file.type.startsWith('image/') && previewKind(file.name, file.type) === 'image' ? URL.createObjectURL(file) : null), [files]);
   useEffect(() => () => thumbs.forEach(url => { if (url) URL.revokeObjectURL(url); }), [thumbs]);
   function add(chosen: File[]) {
-    const fine = chosen.filter(file => { const problem = attachmentProblem(file); if (problem) toast.error(problem); return !problem; });
-    const names = new Set(files.map(file => `${file.name}:${file.size}`));
-    onChange([...files, ...fine.filter(file => !names.has(`${file.name}:${file.size}`))].slice(0, 10));
+    if (disabled) return;
+    const next = [...files];
+    for (const file of chosen) {
+      const problem = attachmentProblem(file);
+      if (problem) { toast.error(problem); continue; }
+      if (next.some(current => current.name === file.name && current.size === file.size)) continue;
+      if (next.length === 10) { toast.error('Attach up to 10 files.'); break; }
+      next.push(file);
+    }
+    onChange(next);
   }
   return <div className={clsx('file-picker', dragging && 'is-dragging')}
     onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(true); } }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
     onDrop={event => { event.preventDefault(); setDragging(false); add(filesFrom(event.dataTransfer.files)); }}
     onPaste={event => { const pasted = filesFrom(event.clipboardData.files, true); if (pasted.length) { event.preventDefault(); add(pasted); } }}>
-    <button type="button" className="attachment-drop" disabled={disabled || files.length >= 10} onClick={() => input.current?.click()}>
+    {children}
+    {children ? <Button type="button" size="sm" variant="outline" disabled={disabled || files.length >= 10} onClick={() => input.current?.click()}>
+      <Paperclip data-icon="inline-start" />Attach
+    </Button> : <button type="button" className="attachment-drop" disabled={disabled || files.length >= 10} onClick={() => input.current?.click()}>
       <Upload aria-hidden="true" /><span><strong>Drop files here, paste a screenshot, or choose files.</strong>Screenshots, documents, sheets, or a short screen recording. Up to 10 files, 10 MB each.</span>
-    </button>
+    </button>}
     <input ref={input} aria-label="Choose files to attach" className="sr-only" type="file" multiple accept={ATTACHMENT_ACCEPT.input} disabled={disabled} onChange={e => { add(filesFrom(e.target.files)); e.target.value = ''; }} />
     {files.length > 0 && <ul className="attachment-list">{files.map((file, index) => <li key={`${file.name}-${index}`} className="attachment-item">
       {thumbs[index]

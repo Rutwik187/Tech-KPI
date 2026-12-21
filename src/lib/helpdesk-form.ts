@@ -1,7 +1,7 @@
-import type { TicketType } from './helpdesk';
+import { accessToolKind, type TicketType } from './helpdesk';
 
 export type TicketAnswers = Record<string, string | string[]>;
-export type TicketIntake = TicketType & { fromProduct?: boolean; linkedTicket?: string; forInput?: boolean; form?: { subtype: string; category: TicketType['category']; answers: TicketAnswers } };
+export type TicketIntake = TicketType & { fromProduct?: boolean; linkedTicket?: string; forInput?: boolean; forProductInput?: boolean; form?: { subtype: string; category: TicketType['category']; answers: TicketAnswers; accessLevels?: readonly string[] } };
 
 type FieldKind = 'select' | 'text' | 'textarea' | 'date' | 'email' | 'emails' | 'phone' | 'multi';
 type FieldOptions = {
@@ -44,7 +44,7 @@ export const PLANNER_LEVELS = ['Member', 'Owner'];
 export const FULLY_BLOCKED = 'Fully blocked';
 export const CHANGE_SIZES = ['Small (text, label, one field)', 'Medium (one page)', 'Large (several pages or the flow)'];
 
-export function ticketFields(type: Pick<TicketType, 'key' | 'category'>, target = '', departments: readonly string[] = []): Field[] {
+export function ticketFields(type: Pick<TicketType, 'key' | 'category'>, target = '', departments: readonly string[] = [], accessLevels?: readonly string[]): Field[] {
   if (type.category === 'complaint') {
     return [
       ...(['c_access', 'c_login'].includes(type.key) ? [] : [page]),
@@ -77,12 +77,19 @@ export function ticketFields(type: Pick<TicketType, 'key' | 'category'>, target 
       ];
     case 'r_access_tool':
     case 'r_access_planner': {
-      const planner = type.key === 'r_access_planner' || target.trim().toLowerCase() === 'microsoft planner';
+      const kind = type.key === 'r_access_planner' ? 'planner' : accessToolKind(target);
+      const levels = accessLevels?.length ? accessLevels : kind === 'planner' ? PLANNER_LEVELS : ACCESS_LEVELS;
       const otherPerson = { when: is('forWhom', 'Someone else') };
       return [
         select('accessAction', 'Action', ['New access', 'Change access level', 'Remove access']),
-        ...(planner ? [field('plan', 'Which plan?', 'text', { placeholder: 'Plan name or link' })] : []),
-        select('accessLevel', 'Access level', planner ? PLANNER_LEVELS : ACCESS_LEVELS),
+        ...(kind === 'planner' ? [
+          field('plan', 'Which plan?', 'text', { placeholder: 'Plan name or link' }),
+          field('bucket', 'Bucket name', 'text', { required: false, placeholder: 'Bucket within the plan', maxLength: 120 }),
+        ] : []),
+        ...(kind === 'shopify' ? [
+          field('shopifyStore', 'Shopify store', 'text', { required: false, placeholder: 'Store name or admin URL', maxLength: 240 }),
+        ] : []),
+        select('accessLevel', 'Access level', levels),
         select('forWhom', 'For whom?', ['Me', 'Someone else']),
         field('personName', 'Their name', 'text', otherPerson),
         field('personEmail', 'Their work email', 'email', otherPerson),

@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { departments, memberProfiles, notifications, requestComments, techRequests, user, workItems } from "@/db/schema";
-import type { Member, Role } from "@/lib/types";
+import { attachments, departments, memberProfiles, notifications, requestComments, techRequests, ticketFollowers, user, workItems } from "@/db/schema";
+import type { Member, RequestMessageMode, Role } from "@/lib/types";
 import { pendingApprovalDepartment } from "@/lib/helpdesk";
 import { memberRole } from "./authz";
 
@@ -17,8 +17,13 @@ export type NotifyEvent =
   | { kind: "request.forwarded"; requestId: string; note?: string }
   | { kind: "request.returned"; requestId: string; reason: string }
   | { kind: "request.assigned"; requestId: string; note?: string }
-  | { kind: "request.declined"; requestId: string; reason: string }
-  | { kind: "request.commented"; requestId: string; commentId: string }
+  | { kind: "request.declined" | "request.invalid"; requestId: string; reason: string }
+  | { kind: "request.commented"; requestId: string; commentId: string; mode?: RequestMessageMode; mentions?: string[] }
+  | { kind: "request.duplicate"; requestId: string; mainKey?: string }
+  | { kind: "request.reassigned"; requestId: string; owner: string; reason: string }
+  | { kind: "request.resolved"; requestId: string; commentId?: string }
+  | { kind: "request.reopened"; requestId: string }
+  | { kind: "request.info_reminder" | "request.close_reminder"; requestId: string }
   | { kind: "plan.shared"; requestId: string; version: number; message?: string }
   | { kind: "plan.confirmed"; requestId: string; version: number }
   | { kind: "request.done"; requestId: string };
@@ -64,7 +69,7 @@ function appUrl(path: string) {
 }
 
 /** A short, plain email: a heading, a sentence or two, a few facts, an optional quote, and one button. */
-export function compose(input: { workspace?: string; footer?: string; subject: string; heading: string; intro?: string | string[]; facts?: [string, string][]; quote?: string; quoteLabel?: string; button: { label: string; path: string } }) {
+export function compose(input: { workspace?: string; footer?: string; subject: string; heading: string; intro?: string | string[]; facts?: [string, string][]; quote?: string; quoteLabel?: string; links?: { label: string; path: string }[]; button: { label: string; path: string } }) {
   const url = appUrl(input.button.path);
   const paragraphs = typeof input.intro === "string" ? [input.intro] : input.intro ?? [];
   const facts = (input.facts ?? []).filter(([, value]) => value);
@@ -75,11 +80,12 @@ export function compose(input: { workspace?: string; footer?: string; subject: s
 ${paragraphs.map((paragraph) => `<tr><td style="padding:10px 28px 0;font-size:14.5px;line-height:1.6">${escape(paragraph)}</td></tr>`).join("\n")}
 ${facts.length ? `<tr><td style="padding:14px 28px 0"><table role="presentation" cellpadding="0" cellspacing="0" style="font-size:13.5px;line-height:1.6">${facts.map(([label, value]) => `<tr><td style="padding:2px 16px 2px 0;color:#6b7280;white-space:nowrap;vertical-align:top">${escape(label)}</td><td style="padding:2px 0">${escape(value)}</td></tr>`).join("")}</table></td></tr>` : ""}
 ${input.quote ? `<tr><td style="padding:14px 28px 0">${input.quoteLabel ? `<div style="font-size:12.5px;color:#6b7280;margin-bottom:4px">${escape(input.quoteLabel)}</div>` : ""}<div style="padding:10px 14px;border-left:3px solid #3b5bdb;background:#f6f7fb;border-radius:0 8px 8px 0;font-size:14px;line-height:1.6;white-space:pre-wrap">${escape(input.quote)}</div></td></tr>` : ""}
+${(input.links ?? []).map(file => `<tr><td style="padding:10px 28px 0"><a href="${escape(appUrl(file.path))}">${escape(file.label)}</a></td></tr>`).join("\n")}
 <tr><td style="padding:20px 28px 26px"><a href="${escape(url)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#3b5bdb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600">${escape(input.button.label)}</a></td></tr>
 </table>
 <p style="max-width:560px;margin:14px auto 0;font-size:12px;color:#8a8f98;line-height:1.5">${escape(input.footer ?? "You get this because you work with requests in the UG Helpdesk. Turn these emails off on My account.")}</p>
 </body></html>`;
-  const text = [input.heading, "", ...(paragraphs.length ? [paragraphs.join("\n\n")] : []), ...facts.map(([label, value]) => `${label}: ${value}`), ...(input.quote ? ["", `${input.quoteLabel ?? ""}`.trim(), input.quote] : []), "", `${input.button.label}: ${url}`].join("\n");
+  const text = [input.heading, "", ...(paragraphs.length ? [paragraphs.join("\n\n")] : []), ...facts.map(([label, value]) => `${label}: ${value}`), ...(input.quote ? ["", `${input.quoteLabel ?? ""}`.trim(), input.quote] : []), ...(input.links ?? []).map(file => `${file.label}: ${appUrl(file.path)}`), "", `${input.button.label}: ${url}`].join("\n");
   return { subject: input.subject, html, text };
 }
 
@@ -187,6 +193,10 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
         button: { label: "Open the ticket", path: `/${work.item.type === "bug" ? "bugs" : "tickets"}?open=${workKey}` } }) });
       break;
     }
+    case "request.invalid":
+      letters.push({ to: await requester(), mail: compose({ subject: `${tag}: ticket marked invalid`, heading: "Your ticket was marked invalid",
+        facts, quote: event.reason, button: { label: "Open the ticket", ...link } }) });
+      break;
     case "request.declined":
       letters.push({ to: await requester(), mail: compose({ subject: `${tag} Your request was declined: ${request.title}`, heading: "Your request was declined",
         intro: `${actor.name} read your request and will not take it forward. Their reason is below. You can reply in the request's conversation.`, facts, quote: event.reason, quoteLabel: "Why", button: { label: "Open the request", ...link } }) });
@@ -203,11 +213,56 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
         : request.itemId ? await person(tx, (await tx.select({ id: workItems.assigneeId }).from(workItems).where(eq(workItems.id, request.itemId)))[0]?.id) : [];
       const reviewer = approvalDepartment && actor.id !== request.requesterId && (actor.role === "admin" || (actor.isTeamLead && actor.departmentId === approvalDepartment));
       const to = comment.internal || (fromRequester && !reviewer) ? holders : await requester();
-      letters.push({ to, mail: compose({ subject: `${tag} ${actor.name} commented: ${request.title}`, heading: `${actor.name} wrote on ${key}`,
-        intro: comment.internal ? "A note only the tech team sees." : "You can reply in the ticket conversation.",
-        facts, quote: comment.body, button: { label: "Reply in the conversation", ...(approvalDepartment && fromRequester && !reviewer ? approvalLink : link) } }) });
+      const files = await tx.select({ id: attachments.id, name: attachments.name }).from(attachments).where(eq(attachments.commentId, comment.id));
+      const links = files.map(file => ({ label: file.name, path: `/api/attachments?id=${file.id}` }));
+      const needsInfo = event.mode === "info";
+      const approval = event.mode === "approval";
+      const subject = needsInfo ? `${tag}: we need more information` : approval ? `${tag}: please approve the shared files` : `${tag} ${actor.name} commented: ${request.title}`;
+      const heading = needsInfo ? "More information needed" : approval ? "Files ready for your review" : `${actor.name} wrote on ${key}`;
+      const intro = needsInfo ? "Reply to the ticket so the team can continue." : approval ? "Approve the files or ask for changes on the ticket."
+        : comment.internal ? "A note only the tech team sees." : "You can reply in the ticket conversation.";
+      const mentions = event.mentions?.length ? await tx.select({ id: user.id, name: user.name, email: user.email }).from(user)
+        .leftJoin(memberProfiles, eq(memberProfiles.userId, user.id))
+        .where(and(inArray(user.id, event.mentions), sql`${user.banned} IS NOT TRUE`, sql`${memberProfiles.isActive} IS NOT FALSE`,
+          sql`${memberProfiles.emailNotifications} IS NOT FALSE`, comment.internal ? inArray(user.role, ["project_manager", "tech_lead", "developer", "admin"]) : undefined)) : [];
+      letters.push({ to: [...to, ...mentions], mail: compose({ subject, heading, intro, facts, links, quote: comment.body,
+        button: { label: approval ? "Review files" : "Reply in the conversation", ...(approvalDepartment && fromRequester && !reviewer ? approvalLink : link) } }) });
       break;
     }
+    case "request.duplicate":
+      letters.push({ to: await requester(), mail: compose({
+        subject: `${tag}: merged as duplicate`, heading: "Your ticket was merged",
+        intro: event.mainKey ? `Follow progress on ${event.mainKey}.` : "The helpdesk combined your ticket with a related ticket.",
+        facts, button: { label: "Open ticket", path: event.mainKey ? `/requests?request=${event.mainKey}` : link.path },
+      }) });
+      break;
+    case "request.reassigned":
+      letters.push({ to: await person(tx, event.owner), mail: compose({ subject: `${tag}: ticket reassigned to you`, heading: "A ticket needs your input",
+        facts, quote: event.reason, button: { label: "Open ticket", ...link } }) });
+      break;
+    case "request.resolved": {
+      const [comment] = event.commentId ? await tx.select({ body: requestComments.body }).from(requestComments).where(eq(requestComments.id, event.commentId)) : [];
+      const label = request.intake?.category === "query" ? "answered" : "resolved";
+      letters.push({ to: await requester(), mail: compose({ subject: `${tag}: ticket ${label}`, heading: `Your ticket was ${label}`,
+        intro: "You have 48 hours to close it or reopen it. After that it closes automatically.", facts, quote: comment?.body,
+        links: [{ label: "Yes, close it", path: link.path }, { label: "Reopen", path: link.path }],
+        button: { label: "Review ticket", ...link } }) });
+      break;
+    }
+    case "request.reopened": {
+      const [item] = request.itemId ? await tx.select({ owner: workItems.assigneeId }).from(workItems).where(eq(workItems.id, request.itemId)) : [];
+      letters.push({ to: await person(tx, item?.owner ?? request.queueOwnerId), mail: compose({ subject: `${tag}: ticket reopened`, heading: "The requester reopened this ticket",
+        intro: "Read the reason in the conversation.", facts, button: { label: "Open ticket", ...link } }) });
+      break;
+    }
+    case "request.close_reminder":
+      letters.push({ to: await requester(), mail: compose({ subject: `${tag}: your ticket will close soon`, heading: "Review your ticket before it closes",
+        intro: "You can reopen it from the ticket while the review window is still open.", facts, button: { label: "Review ticket", ...link } }) });
+      break;
+    case "request.info_reminder":
+      letters.push({ to: await requester(), mail: compose({ subject: `${tag}: we still need more information`, heading: "Your ticket needs a reply",
+        intro: "The team is waiting for your reply before work can continue.", facts, button: { label: "Reply in the conversation", ...link } }) });
+      break;
     case "plan.shared":
       letters.push({ to: await requester(), mail: compose({ subject: `${tag} A plan for your request is ready (version ${event.version})`, heading: "Please check the plan for your request",
         intro: `${actor.name} wrote down what will be built and when. Read it, then select Looks good, or ask for changes in the conversation.`, facts, quote: event.message, quoteLabel: `Message from ${first(actor.name)}`, button: { label: "Read the plan", ...link } }) });
@@ -225,6 +280,16 @@ export async function notify(tx: Tx, actor: Member, event: NotifyEvent): Promise
       break;
   }
 
+  if (["request.resolved", "request.done", "request.declined", "request.invalid"].includes(event.kind)) {
+    const followers = await tx.select({ id: user.id, name: user.name, email: user.email }).from(ticketFollowers)
+      .innerJoin(user, eq(ticketFollowers.userId, user.id)).innerJoin(memberProfiles, eq(memberProfiles.userId, user.id))
+      .where(and(eq(ticketFollowers.requestId, request.id), eq(memberProfiles.departmentId, request.departmentId),
+        sql`${user.banned} IS NOT TRUE`, sql`${memberProfiles.isActive} IS NOT FALSE`, sql`${memberProfiles.emailNotifications} IS NOT FALSE`));
+    if (followers.length) letters.push({ to: followers, mail: compose({
+      subject: `${tag}: update on a ticket you follow`, heading: "A ticket you follow changed status", facts,
+      button: { label: "Open ticket", ...link },
+    }) });
+  }
   const seen = new Set<string>();
   const rows = letters.flatMap(({ to, mail, receipt }) => to.filter((p) => (receipt || p.id !== actor.id) && !seen.has(p.id) && seen.add(p.id)).map((p) => ({
     userId: p.id, email: p.email, kind: event.kind, entityId: request.id, subject: mail.subject, html: mail.html, text: mail.text,
