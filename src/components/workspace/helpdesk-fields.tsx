@@ -4,6 +4,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 
+/**
+ * The red star for a field the ticket cannot be raised without.
+ * A plain `<span>` element, not a component: `FormField` treats only plain text elements as part of the label.
+ */
+export const requiredMark = <span className="intake-required" aria-hidden="true">*</span>;
+
 export function HelpdeskFields({ fields, answers, onChange }: {
   fields: ReturnType<typeof ticketFields>;
   answers: TicketAnswers;
@@ -14,7 +20,7 @@ export function HelpdeskFields({ fields, answers, onChange }: {
       const answer = answers[item.key];
       const value = typeof answer === 'string' ? answer : '';
       const change = (next: string) => onChange(item.key, next);
-      const need = item.required ? <span className="intake-required" aria-hidden="true">*</span> : null;
+      const need = item.required ? requiredMark : null;
       if (item.kind === 'multi') {
         const chosen = Array.isArray(answer) ? answer : [];
         const choices = item.choices ?? [];

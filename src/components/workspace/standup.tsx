@@ -32,6 +32,9 @@ export function Standup({ data, week, onOpen, onAction, onAdd, mutate, busy }: {
   async function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
+    // Spaces alone pass the browser's length check, so a title that is too short after trimming is named here.
+    const titleInput = form.elements.namedItem('title') as HTMLInputElement | null;
+    if (title.trim().length < 3) { titleInput?.setCustomValidity('Enter a title of at least 3 characters.'); titleInput?.reportValidity(); return; }
     const fields = new FormData(form);
     const ok = await mutate({ action: 'createItem', type: 'task', title: title.trim(), ...classification, estimateHours: Number(fields.get('estimateHours')), dueDate: String(fields.get('dueDate')) || null, priority: 'medium', severity: 'normal', description: '', taskId: null }, 'Ticket added. Ready for the next one.');
     if (ok) { setTitle(''); form.querySelector<HTMLInputElement>('input[name="title"]')?.focus(); }
@@ -40,12 +43,12 @@ export function Standup({ data, week, onOpen, onAction, onAdd, mutate, busy }: {
     <Panel title="Quick add a ticket" description="Pick the owner once, then type a title and press Enter for each ticket." action={<span className="keyboard-hint"><CornerDownLeft size={13} />Press Enter to add</span>}>
       <form className="standup-form" onSubmit={add}><FieldGroup className="standup-quick-form standup-with-phases">
         <FormField>Owner<FormSelect name="assigneeId" required value={classification.assigneeId} onValueChange={chooseOwner}><option value="" disabled>Choose an owner</option>{ownerChoices(data, classification.projectId, picked.project).map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</FormSelect></FormField>
-        <FormField className="standup-title-field">Ticket title<Input name="title" required minLength={3} maxLength={200} placeholder="What needs to be done?" value={title} onChange={event => setTitle(event.target.value)} autoComplete="off" /></FormField>
+        <FormField className="standup-title-field">Ticket title<Input name="title" required minLength={3} maxLength={200} placeholder="What needs to be done?" value={title} onChange={event => { event.target.setCustomValidity(''); setTitle(event.target.value); }} autoComplete="off" /></FormField>
         <FormField>Project<FormSelect name="projectId" required value={classification.projectId} onValueChange={chooseProject}>{selectableProjects(data).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</FormSelect></FormField>
         <FormField>Phase<FormSelect value={classification.phaseId ?? ''} disabled={classification.projectId === ADHOC_PROJECT_ID} onValueChange={phaseId => setClassification({ ...classification, phaseId: phaseId || null })}><option value="">Ad hoc</option>{projectPhases(data, classification.projectId).map(phase => <option key={phase.id} value={phase.id}>{phase.name}</option>)}</FormSelect></FormField>
         <FormField>Hours<Input type="number" name="estimateHours" defaultValue={4} min={.5} max={80} step={.5} required /></FormField>
         <FormField>Date<FormDate name="dueDate" required defaultValue={today(data.settings.timezone)} /></FormField>
-        <Button type="submit" disabled={busy || !classification.assigneeId || title.trim().length < 3}><Plus data-icon="inline-start" />Add</Button>
+        <Button type="submit" disabled={busy}><Plus data-icon="inline-start" />Add</Button>
       </FieldGroup></form>
     </Panel>
     <div className="section-label"><h2>Who is working on what</h2><span>{people.length} {people.length === 1 ? 'developer' : 'developers'} · {displayDate(new Date(), { weekday: 'long' })}</span></div>

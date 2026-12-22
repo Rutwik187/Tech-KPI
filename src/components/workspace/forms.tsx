@@ -56,8 +56,10 @@ export function DeveloperPicker({ people, value, onChange, disabled }: { people:
   </div>;
 }
 
-export function FormFooter({ busy, disabled = false, onClose, label }: { busy: boolean; disabled?: boolean; onClose: () => void; label: string }) {
+/** `missing` says why the button is off, so nobody is stuck at a disabled button without a reason. */
+export function FormFooter({ busy, disabled = false, onClose, label, missing }: { busy: boolean; disabled?: boolean; onClose: () => void; label: string; missing?: string }) {
   return <div className="modal-footer">
+    {disabled && !busy && missing && <p className="modal-footer-missing" aria-live="polite">{missing}</p>}
     <Button variant="outline" type="button" onClick={onClose}>Cancel</Button>
     <Button type="submit" disabled={busy || disabled}>{busy ? <LoaderCircle data-icon="inline-start" size={16} className="spin" /> : <Check data-icon="inline-start" size={16} />}{busy ? 'Saving…' : label}</Button>
   </div>;
@@ -162,7 +164,7 @@ export function ItemForm({ data, kind: initialKind, assigneeId, mutate, onClose,
           <CollapsibleContent forceMount className="pt-3 data-[state=closed]:hidden"><FormField>Description<Textarea name="description" placeholder={kind === 'task' ? 'What does done look like? Add links or acceptance criteria.' : 'How can someone reproduce this? Add steps or links.'} rows={4} /></FormField></CollapsibleContent>
         </Collapsible>}
       </FieldGroup>
-      <FormFooter busy={busy} disabled={!classification.assigneeId} onClose={onClose} label={requesting ? 'Send for approval' : kind === 'task' ? 'Create ticket' : 'Log bug'} />
+      <FormFooter busy={busy} disabled={!classification.assigneeId} missing="Choose an owner." onClose={onClose} label={requesting ? 'Send for approval' : kind === 'task' ? 'Create ticket' : 'Log bug'} />
     </form>
   </Modal>;
 }
@@ -225,7 +227,7 @@ export function MemberForm({ data, editing, role: initialRole, departmentId: ini
         </div>}
         <Alert className="form-tip"><ShieldCheck size={17} /><AlertDescription><p>{roleHelp[role]}</p></AlertDescription></Alert>
       </FieldGroup>
-      <FormFooter busy={busy} disabled={requester && !departmentId} onClose={onClose} label={editing ? 'Save member' : 'Add member'} />
+      <FormFooter busy={busy} disabled={requester && !departmentId} missing="Choose their team." onClose={onClose} label={editing ? 'Save member' : 'Add member'} />
     </form>
   </Modal>;
 }
@@ -490,7 +492,7 @@ export function TeamTicketForm({ data, mutate, onClose, busy }: { data: Dashboar
         </FieldGroup>
         <FormField>Description <span className="optional">optional</span><Textarea name="description" placeholder={done ? 'What was it about? Add links to notes or slides.' : 'What does done look like?'} rows={2} /></FormField>
       </FieldGroup>
-      <FormFooter busy={busy} disabled={!count || (done && !doneOn)} onClose={onClose} label={`Add for ${developers}`} />
+      <FormFooter busy={busy} disabled={!count || (done && !doneOn)} missing={!count ? 'Choose at least one developer.' : 'Choose the date it was held.'} onClose={onClose} label={`Add for ${developers}`} />
     </form>
   </Modal>;
 }

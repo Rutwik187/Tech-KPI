@@ -1438,6 +1438,7 @@ test('a new feature requires the specified answers and shows them in the saved t
   await dialog.getByRole('textbox', { name: 'Problem or goal' }).fill('Let the sales team find orders due for delivery this week.');
   const raise = dialog.getByRole('button', { name: 'Raise ticket', exact: true });
   await expect(raise).toBeDisabled();
+  await expect(dialog.locator('.modal-footer-missing')).toHaveText('Complete “Feature type”.');
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Feature type' }), 'New filter, column or field');
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Who will use it?' }), 'My team');
   await chooseOption(page, dialog.getByRole('combobox', { name: 'How often will it be used?' }), 'Daily');
@@ -1459,6 +1460,36 @@ test('a new feature requires the specified answers and shows them in the saved t
   await chooseOption(page, dialog.getByRole('combobox', { name: 'Expected impact' }), 'Customer experience');
   await dialog.getByRole('button', { name: 'Save changes' }).click();
   await expect(details).toContainText('Customer experience');
+});
+
+test('a change request marks its description as required and says what is missing', async ({ page }) => {
+  await openDemo(page, 'requests');
+  await chooseOption(page, page.getByRole('combobox', { name: 'View the demo as' }), 'Priya Kapoor · Sales team lead');
+  await page.getByRole('button', { name: 'Raise a ticket', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  const missing = dialog.locator('.modal-footer-missing');
+  await dialog.getByRole('button', { name: /^Request/ }).click();
+  await expect(missing).toHaveText('Choose the request type.');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Request type' }), 'Change or enhancement');
+  await chooseOption(page, dialog.getByRole('combobox', { name: 'Which project or tool?' }), 'Commerce');
+  await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('Hide traffic campaigns from the overview');
+  for (const [label, answer] of [
+    ['What do you want to change?', 'Data or calculation'], ['Size of change', 'Large (several pages or the flow)'],
+    ['Who is affected?', 'My team'], ['Expected impact', 'Revenue'],
+  ]) await chooseOption(page, dialog.getByRole('combobox', { name: label, exact: true }), answer);
+  await dialog.getByRole('textbox', { name: 'Which page or screen?' }).fill('Overview');
+  await dialog.getByRole('textbox', { name: 'How it works now' }).fill('It shows every campaign.');
+  // Every field with a star is filled except the description, the case that blocked a real requester.
+  for (const label of ['Request type', 'Priority', 'Which project or tool?', 'Title', 'How it should work']) {
+    await expect(dialog.locator('label', { hasText: label }).first().locator('.intake-required')).toBeVisible();
+  }
+  const raise = dialog.getByRole('button', { name: 'Raise ticket', exact: true });
+  await expect(raise).toBeDisabled();
+  await expect(missing).toHaveText('Complete “How it should work” with at least 10 characters.');
+  await dialog.getByRole('textbox', { name: 'How it should work' }).fill('Leave traffic campaigns out of the totals.');
+  await expect(missing).toHaveCount(0);
+  await raise.click();
+  await expect(dialog).toBeHidden();
 });
 
 test('the tech lead declines a forwarded request with a reason, and a requester withdraws one that waits', async ({ page }) => {

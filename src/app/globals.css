@@ -767,6 +767,8 @@ a.attachment-name:hover { text-decoration:underline; text-underline-offset:2px; 
 .form-grid>.form-grid-wide { grid-column:1/-1; }
 .form-grid>[data-slot="field"] { min-width:0; }
 .modal-footer { position:sticky; bottom:0; display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:12px 20px; border-top:1px solid var(--border); background:var(--muted); }
+.modal-footer:has(.modal-footer-missing) { flex-wrap:wrap; }
+.modal-footer-missing { flex:1 1 12rem; min-width:0; margin:0 auto 0 0; font-size:12px; line-height:1.5; color:var(--muted-foreground); }
 .optional,.field-help,.form-help { font-weight:400; color:var(--muted-foreground); font-size:12px; line-height:1.6; }
 .optional { margin-left:auto; }
 .form-help { display:flex; align-items:center; gap:6px; }

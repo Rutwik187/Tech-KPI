@@ -9,7 +9,7 @@ import { ArrowUpRight, Briefcase, Bug, CalendarDays, ChartColumn, Check, CircleH
 import type { DashboardData, Member, RequestCategory, RequestComment, RequestEvent, RequestMessageMode, RequestPlan, TechRequest, WorkItem } from '@/lib/types';
 import { productTasks, type ProductTask, accessToolKind, catalogueToolForProject, legacyCategory, needsDepartmentReview, pendingApprovalDepartment, ticketCategories, ticketTargets, ticketTypes, workingTicketQueue, type TicketCategory } from '@/lib/helpdesk';
 import { canFastTrackChange, detailPrompt, EXPECTED_IMPACTS, filedAnswers, FULLY_BLOCKED, needsCostApproval, sameTicketAnswers, ticketFields, validateTicketAnswers, type TicketAnswers } from '@/lib/helpdesk-form';
-import { HelpdeskFields } from './helpdesk-fields';
+import { HelpdeskFields, requiredMark } from './helpdesk-fields';
 import { isOrgAdmin, leadsWork } from '@/lib/permissions';
 import { ADHOC_PROJECT_ID } from '@/lib/project-defaults';
 import { addWorkingHours, dateKey, getWorkCalendar } from '@/lib/kpi';
@@ -938,7 +938,7 @@ function MergeRequestForm({ data, request, mutate, busy, onClose }: { data: Dash
         </FormSelect></FormField>
         <p>The original ticket closes as a duplicate.</p>
       </FieldGroup>
-      <FormFooter busy={busy} onClose={onClose} label="Merge ticket" disabled={!mainId} />
+      <FormFooter busy={busy} onClose={onClose} label="Merge ticket" disabled={!mainId} missing="Choose the main ticket." />
     </form>
   </Modal>;
 }
@@ -1076,7 +1076,7 @@ function TicketDecisionForm({ data, kind, request, mutate, busy, onClose }: { da
         {kind === 'approve' && canFastTrackChange(request.intake) && <label className="internal-toggle"><Switch checked={smallChange} onCheckedChange={setSmallChange} />Send this small change straight to Tech</label>}
         {smallChange && <FormField>Priority<FormChoice name="priority" defaultValue="low" options={PRIORITY_OPTIONS} /></FormField>}
       </FieldGroup>
-      <FormFooter busy={busy || files.uploading} disabled={needsCost && !costApproved} label={smallChange ? 'Approve and send to Tech' : label} onClose={onClose} />
+      <FormFooter busy={busy || files.uploading} disabled={needsCost && !costApproved} missing="This ticket has a cost. Turn on “Cost approved” first." label={smallChange ? 'Approve and send to Tech' : label} onClose={onClose} />
     </form>
   </Modal>;
 }
@@ -1189,7 +1189,7 @@ function AssignRequestForm({ data, request, mutate, busy, onClose }: { data: Das
         </FieldGroup>
         <FormField>Note for {requester} <span className="optional">optional</span><Textarea name="note" rows={2} maxLength={2000} placeholder="For example, when to expect it, or what you need from them." /><span className="field-help">The developer sees the request, its files, and its comments from the ticket.</span></FormField>
       </FieldGroup>
-      <FormFooter busy={busy} disabled={!classification.assigneeId} onClose={onClose} label={owner ? `Assign to ${firstName(owner)}` : 'Choose an owner'} />
+      <FormFooter busy={busy} disabled={!classification.assigneeId} missing="Choose who owns this work." onClose={onClose} label={owner ? `Assign to ${firstName(owner)}` : 'Choose an owner'} />
     </form>
   </Modal>;
 }
@@ -1268,12 +1268,12 @@ function ProductTicketForm({ data, busy, mutate, onClose, onFilesChanged, onOpen
           <FormField>Wanted by (optional)<FormDate value={neededBy} min={today(data.settings.timezone)} onValueChange={setNeededBy} placeholder="No date" /></FormField>
         </FieldGroup>
         {links.length > 0 && <FormField>Linked ticket (optional)<FormSelect name="linkedId" defaultValue=""><option value="">None</option>{links.map(r => <option key={r.id} value={r.id}>{r.key} · {r.title}</option>)}</FormSelect></FormField>}
-        <FormField>What Tech should do<Textarea name="description" required minLength={10} maxLength={20000} rows={4} placeholder="Describe the work, expected result and any links to the plan." /></FormField>
+        <FormField>What Tech should do<Textarea name="description" required minLength={10} maxLength={20000} rows={4} placeholder="Describe the work, expected result and any links to the plan." /><span className="field-help">At least 10 characters.</span></FormField>
         {data.mode === 'live' && <FormField>Attachments <span className="optional">optional</span>
           <FilePicker files={files} onChange={setFiles} disabled={busy || uploading} />
         </FormField>}
       </FieldGroup>
-      <FormFooter busy={busy || uploading} disabled={!lead} onClose={onClose} label={uploading ? 'Uploading files…' : 'Raise ticket'} />
+      <FormFooter busy={busy || uploading} disabled={!lead} missing="The Tech lead is unavailable. Contact an admin." onClose={onClose} label={uploading ? 'Uploading files…' : 'Raise ticket'} />
     </form>
   </Modal>;
 }
@@ -1420,11 +1420,17 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
     const requester = editing.requesterName.split(' ')[0];
     if (await mutate({ action: staff ? 'editTechRequest' : 'updateTechRequest', id: editing.id, patch, ...editedAnswers }, staff ? `Request updated. ${requester} sees the change in its history.` : 'Request updated')) onClose();
   }
-  const canRaise = !!(departmentId && !noTeam && selected && priority && revealDetails
-    && title.trim().length >= 3 && (!prompt || description.trim().length >= 10)
-    && !validation.error
-    && (!requiresTool || target || (targetId === 'other' && toolName.trim()))
-    && (!requiresKnownTarget || target));
+  // The first thing still missing, in the order the form shows it. The button stays off until this is empty.
+  const toolMissing = (requiresTool && !target && !(targetId === 'other' && toolName.trim())) || (requiresKnownTarget && !target) || (showTool && !revealDetails);
+  const missing = noTeam || !departmentId ? 'Ask an admin to add you to a team first.'
+    : !selected ? `Choose the ${ticketCategory ? ticketCategories[ticketCategory].label.toLowerCase() : 'ticket'} type.`
+    : !priority ? 'Choose a priority.'
+    : toolMissing ? targetId === 'other' && !requiresKnownTarget ? 'Enter the project or tool name.' : 'Choose the project or tool.'
+    : title.trim().length < 3 ? 'Add a title of at least 3 characters.'
+    : validation.error ? validation.error
+    : prompt && description.trim().length < 10 ? `Complete “${prompt.label}” with at least 10 characters.`
+    : '';
+  const canRaise = !!selected && revealDetails && !missing;
   if (!editing) {
     const me = data.currentUser;
     const teamReview = !me.isTeamLead && !!ownTeam;
@@ -1464,14 +1470,14 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
               })}
             </div>
             <div className="intake-columns">
-              <FormField>{ticketCategory ? ticketCategories[ticketCategory].label : 'Ticket'} type
+              <FormField>{ticketCategory ? ticketCategories[ticketCategory].label : 'Ticket'} type {requiredMark}
                 <FormSelect required name="subtype" value={subtype} onValueChange={value => { setSubtype(value); setToolSearch(''); if (targetId === 'none') setTargetId(''); }}>
                   <option value="" disabled>Select type</option>
                   {types.filter(type => type.category === ticketCategory).map(type => <option key={type.key} value={type.key}>{type.label}</option>)}
                 </FormSelect>
                 {selected && <span className="field-help">{selected.help}</span>}
               </FormField>
-              <FormField>Priority
+              <FormField>Priority {requiredMark}
                 <FormSelect name="priority" required value={priority} onValueChange={setPriority}>
                   <option value="" disabled>Select priority</option>
                   {TICKET_PRIORITIES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -1487,7 +1493,7 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
           <IntakeSection number={3} title="Ticket information">
             {!selected && <p className="field-help">Choose a ticket type to see its fields.</p>}
             {showTool && (subtype === 'q_howto' && !revealDetails ? <div className="intake-tool-field">
-              <label htmlFor="intake-tool-search">Which project or tool? <span aria-hidden="true">*</span></label>
+              <label htmlFor="intake-tool-search">Which project or tool? {requiredMark}</label>
               <div className="intake-tool-list">
                 <Input id="intake-tool-search" placeholder="Search projects and tools…" value={toolSearch} onChange={event => setToolSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} />
                 <div role="group" aria-label="Projects and tools">
@@ -1500,7 +1506,7 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
                 </div>
               </div>
               <p className="field-help">Pick a project or tool to see the question fields.</p>
-            </div> : <FormField>{subtype === 'r_data' ? 'Source project or tool' : 'Which project or tool?'}{!requiresTool && <span className="optional">optional</span>}
+            </div> : <FormField>{subtype === 'r_data' ? 'Source project or tool' : 'Which project or tool?'} {requiresTool ? requiredMark : <span className="optional">optional</span>}
               <FormSelect name="toolChoice" required={requiresTool} value={requiresKnownTarget && targetId === 'other' ? '' : targetId} onValueChange={chooseTarget}>
                 <option value="" disabled={requiresTool}>Select project or tool</option>
                 {!requiresTool && <option value="none">No tool</option>}
@@ -1508,15 +1514,15 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
                 {!requiresKnownTarget && <option value="other">Other</option>}
               </FormSelect>
             </FormField>)}
-            {showTool && targetId === 'other' && !requiresKnownTarget && <FormField>Project or tool name<Input required={requiresTool} maxLength={120} value={toolName} onChange={event => { if (accessToolKind(toolName) !== accessToolKind(event.target.value)) clearToolAccessAnswers(); setToolName(event.target.value); }} /></FormField>}
+            {showTool && targetId === 'other' && !requiresKnownTarget && <FormField>Project or tool name {requiresTool && requiredMark}<Input required={requiresTool} maxLength={120} value={toolName} onChange={event => { if (accessToolKind(toolName) !== accessToolKind(event.target.value)) clearToolAccessAnswers(); setToolName(event.target.value); }} /></FormField>}
             {revealDetails && <>
-              <FormField>Title<Input name="title" required minLength={3} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} autoComplete="off" /></FormField>
+              <FormField>Title {requiredMark}<Input name="title" required minLength={3} maxLength={200} value={title} onChange={event => setTitle(event.target.value)} autoComplete="off" /></FormField>
               {!editing && data.mode === 'live' && <SimilarTickets data={data} title={title} busy={busy} mutate={mutate} />}
               {!!visibleFields.length && <HelpdeskFields fields={visibleFields} answers={answers} onChange={changeAnswer} />}
-              {prompt && <FormField>{prompt.label}
+              {prompt && <FormField>{prompt.label} {requiredMark}
                 <Textarea name="description" required minLength={10} maxLength={20000} rows={4} value={description} onChange={event => setDescription(event.target.value)} placeholder={prompt.placeholder} />
+                <span className="field-help">At least 10 characters.</span>
               </FormField>}
-              {validation.error && title.trim().length >= 3 && <p className="field-help">{validation.error}</p>}
               <FormField>Attachments <span className="optional">optional</span>
                 {live ? <FilePicker files={files} onChange={setFiles} disabled={busy || uploading} /> : <span className="field-help">Attachments are available in the live workspace.</span>}
                 {selected?.category === 'complaint' && <span className="field-help">A screenshot or short screen recording helps Tech fix it faster.</span>}
@@ -1524,22 +1530,22 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
             </>}
           </IntakeSection>
         </div>
-        <FormFooter busy={busy || uploading} disabled={!canRaise} onClose={onClose} label={uploading ? 'Uploading files…' : 'Raise ticket'} />
+        <FormFooter busy={busy || uploading} disabled={!canRaise} missing={missing} onClose={onClose} label={uploading ? 'Uploading files…' : 'Raise ticket'} />
       </form>
     </Modal>;
   }
   return <Modal title="Edit ticket" subtitle={`${editing.key} · ${staff ? `from ${editing.requesterName}. Changes appear in the ticket history.` : 'You can update the details while this ticket awaits review.'}`} onClose={onClose}>
     <form onSubmit={submit} className="item-form">
       <FieldGroup className="modal-form-body">
-        <FormField className="title-label">Title<Input className="task-title-input" name="title" required minLength={3} maxLength={200} defaultValue={editing.title} autoComplete="off" /></FormField>
+        <FormField className="title-label">Title {editing.intake && requiredMark}<Input className="task-title-input" name="title" required minLength={3} maxLength={200} defaultValue={editing.title} autoComplete="off" /></FormField>
         {!editing.intake && <FormField>What kind of request is it?
           <ToggleGroup type="single" variant="outline" value={category} onValueChange={value => { if (value) setCategory(value as RequestCategory); }} className="category-choice" aria-label="Kind of request">
             {kinds.map(c => <ToggleGroupItem key={c.value} value={c.value}>{categoryIcons[c.value]}{c.label}</ToggleGroupItem>)}
           </ToggleGroup>
           <span className="field-help">{kinds.find(c => c.value === category)?.hint}</span></FormField>}
-        <FormField>Which tool or system is it about?<Input name="tool" readOnly={!!editing.toolId || ['r_access_tool', 'r_access_planner'].includes(recorded?.subtype ?? '')} required={editing.intake?.category === 'complaint'} maxLength={120} defaultValue={editing.tool} autoComplete="off" /></FormField>
+        <FormField>Which tool or system is it about? {editing.intake?.category === 'complaint' && requiredMark}<Input name="tool" readOnly={!!editing.toolId || ['r_access_tool', 'r_access_planner'].includes(recorded?.subtype ?? '')} required={editing.intake?.category === 'complaint'} maxLength={120} defaultValue={editing.tool} autoComplete="off" /></FormField>
         {editableAnswers && !!visibleFields.length ? <HelpdeskFields fields={visibleFields} answers={answers} onChange={changeAnswer} /> : <FiledTicketFields request={editing} />}
-        {prompt && <FormField>{prompt.label}<Textarea name="description" required minLength={10} maxLength={20000} rows={5} defaultValue={editing.description} /></FormField>}
+        {prompt && <FormField>{prompt.label} {editing.intake && requiredMark}<Textarea name="description" required minLength={10} maxLength={20000} rows={5} defaultValue={editing.description} /></FormField>}
         {editableAnswers && validation.error && <p className="field-help">{validation.error}</p>}
         {!editing.intake && <FieldGroup className="form-grid">
           {pickTeam
@@ -1552,7 +1558,7 @@ function DepartmentTicketForm({ data, editing, staff = false, mutate, onClose, b
         </FormSelect></FormField>}
         <p className="form-help">To add or remove files, open the ticket and use Files.</p>
       </FieldGroup>
-      <FormFooter busy={busy} disabled={!departmentId || !!(editableAnswers && validation.error)} onClose={onClose} label="Save changes" />
+      <FormFooter busy={busy} disabled={!departmentId || !!(editableAnswers && validation.error)} missing={!departmentId ? 'Choose the team.' : validation.error} onClose={onClose} label="Save changes" />
     </form>
   </Modal>;
 }

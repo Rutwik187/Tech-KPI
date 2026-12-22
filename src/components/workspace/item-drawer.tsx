@@ -194,12 +194,12 @@ function ItemDetailsForm({ item, data, mutate, busy, onClose }: { item: WorkItem
   }
   return <form className="detail-edit-form" onSubmit={submit}><FieldGroup>
     <FormField>Title<Input name="title" defaultValue={item.title} required minLength={3} maxLength={200} /></FormField>
-    {admin && item.type === 'bug' && <FormField>Linked ticket<FormSelect value={taskId} onValueChange={linkTask}><option value="">No linked ticket</option>{data.items.filter(i => i.type === 'task').map(task => <option key={task.id} value={task.id}>{task.key} · {task.title}</option>)}</FormSelect></FormField>}
+    {admin && item.type === 'bug' && <FormField>Linked ticket <span className="optional">optional</span><FormSelect value={taskId} onValueChange={linkTask}><option value="">No linked ticket</option>{data.items.filter(i => i.type === 'task').map(task => <option key={task.id} value={task.id}>{task.key} · {task.title}</option>)}</FormSelect></FormField>}
     {admin && <ClassificationFields data={data} value={classification} onChange={setClassification} retained={item} lockProjectPhase={hasLinkedBugs || (item.type === 'bug' && !!taskId)} />}
     {admin && (hasLinkedBugs || (item.type === 'bug' && taskId)) && <Alert><Link2 /><AlertDescription>{hasLinkedBugs ? 'This ticket has linked bugs. Unlink them before you change its project or phase.' : 'Project and phase come from the linked ticket. Choose No linked ticket to move this bug.'}</AlertDescription></Alert>}
     <FormField>Priority<FormChoice name="priority" defaultValue={item.priority} options={['low', 'medium', 'high', 'urgent'].map(priority => ({ value: priority, label: priority[0].toUpperCase() + priority.slice(1) }))} /></FormField>
-    <FormField>Details<Textarea name="description" rows={4} defaultValue={item.description} /></FormField>
+    <FormField>Details <span className="optional">optional</span><Textarea name="description" rows={4} defaultValue={item.description} /></FormField>
     {!admin && <p className="form-help">Your tech lead changes the owner, project, phase, and estimate.</p>}
-    <div className="detail-edit-actions"><Button variant="outline" size="sm" type="button" onClick={onClose}>Cancel</Button><Button size="sm" disabled={busy || !classification.assigneeId} type="submit">Save details</Button></div>
+    <div className="detail-edit-actions"><Button variant="outline" size="sm" type="button" onClick={onClose}>Cancel</Button><Button size="sm" disabled={busy} type="submit">Save details</Button></div>
   </FieldGroup></form>;
 }
